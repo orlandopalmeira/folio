@@ -1,8 +1,8 @@
 import { basename } from "node:path";
 import * as vscode from "vscode";
-import { Repository } from "@folio/core";
+import { DraftError, Drafts, GitCommandError, Repository } from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
-import type { FolioState, HostToWebview, WebviewToHost } from "../shared/messages.js";
+import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
 
 export class FolioViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "folio.home";
@@ -18,9 +18,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     view.webview.options = { enableScripts: true, localResourceRoots: [webviewRoot] };
     view.webview.html = renderHtml(view.webview, webviewRoot);
 
-    view.webview.onDidReceiveMessage((message: WebviewToHost) => {
-      if (message.type === "ready" || message.type === "refresh") void this.refresh();
-    });
+    view.webview.onDidReceiveMessage((message: WebviewToHost) => void this.handle(message));
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.refresh();
     });
@@ -29,6 +27,43 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
     this.post({ type: "state", state: await readState() });
+  }
+
+  private async handle(message: WebviewToHost): Promise<void> {
+    switch (message.type) {
+      case "ready":
+      case "refresh":
+        return this.refresh();
+      case "create-draft":
+        return this.run("create-draft", async (git) => {
+          await new Drafts(git).create(message.title, { prefix: branchPrefix() });
+        });
+      case "save-version":
+        return this.run("save-version", async (git) => {
+          await new Drafts(git).saveVersion(message.message);
+        });
+      case "open-file": {
+        const folder = vscode.workspace.workspaceFolders?.[0];
+        if (!folder) return;
+        await vscode.window.showTextDocument(vscode.Uri.joinPath(folder.uri, message.path), {
+          preview: true,
+        });
+        return;
+      }
+    }
+  }
+
+  /** Runs an operation, reports how it went to the webview, then refreshes. */
+  private async run(operation: Operation, action: (git: NodeGitRunner) => Promise<void>) {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    try {
+      if (!folder) throw new Error("Open the folder of a project first.");
+      await action(new NodeGitRunner(folder.uri.fsPath));
+      this.post({ type: "operation-result", operation, ok: true });
+    } catch (error) {
+      this.post({ type: "operation-result", operation, ok: false, error: describeError(error) });
+    }
+    await this.refresh();
   }
 
   private post(message: HostToWebview): void {
@@ -51,11 +86,31 @@ async function readState(): Promise<FolioState> {
       kind: "ready",
       repositoryName: basename(folder.uri.fsPath),
       defaultBranch,
+      branchPrefix: branchPrefix(),
       ...status,
     };
   } catch (error) {
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
+}
+
+function branchPrefix(): string {
+  return vscode.workspace.getConfiguration("folio").get<string>("branchPrefix", "feature/");
+}
+
+/** Turns a failure into a sentence a non-engineer can act on. */
+function describeError(error: unknown): string {
+  if (error instanceof DraftError) return error.message;
+  if (error instanceof GitCommandError) {
+    if (/Please tell me who you are|empty ident/.test(error.result.stderr)) {
+      return "Git doesn't know your name and email yet, so it can't sign your versions. Ask a colleague to help you set them up once.";
+    }
+    if (/hook/i.test(error.result.stderr)) {
+      return `A check configured in this repository stopped the save: ${error.result.stderr.trim()}`;
+    }
+    return `Folio couldn't finish this. Nothing was lost. Details: ${error.result.stderr.trim() || error.message}`;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 function renderHtml(webview: vscode.Webview, root: vscode.Uri): string {

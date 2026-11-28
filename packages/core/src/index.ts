@@ -11,3 +11,5 @@ export type {
   SafetyPointsOptions,
   SafetyPointErrorCode,
 } from "./safety/SafetyPoints.js";
+export { Drafts, DraftError } from "./drafts/Drafts.js";
+export type { DraftErrorCode, CreateDraftOptions, CreatedDraft } from "./drafts/Drafts.js";

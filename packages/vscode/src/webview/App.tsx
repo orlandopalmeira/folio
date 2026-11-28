@@ -1,15 +1,26 @@
-import { useEffect, useState } from "react";
-import type { FolioState, HostToWebview } from "../shared/messages";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { buildBranchName, slugify } from "@folio/core";
+import type { FolioState, HostToWebview, Operation } from "../shared/messages";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input, Textarea } from "@/components/ui/input";
 import { vscode } from "@/lib/vscode";
+
+type ReadyState = Extract<FolioState, { kind: "ready" }>;
+
+/** The outcome of the last operation, so the form that started it can react. */
+type OperationResult = Extract<HostToWebview, { type: "operation-result" }> & { id: number };
 
 export function App() {
   const [state, setState] = useState<FolioState>({ kind: "loading" });
+  const [result, setResult] = useState<OperationResult | null>(null);
 
   useEffect(() => {
+    let id = 0;
     const onMessage = (event: MessageEvent<HostToWebview>) => {
-      if (event.data.type === "state") setState(event.data.state);
+      const message = event.data;
+      if (message.type === "state") setState(message.state);
+      if (message.type === "operation-result") setResult({ ...message, id: ++id });
     };
     window.addEventListener("message", onMessage);
     vscode.postMessage({ type: "ready" });
@@ -18,12 +29,12 @@ export function App() {
 
   return (
     <main className="flex flex-col gap-3 p-3">
-      <StateView state={state} />
+      <StateView state={state} result={result} />
     </main>
   );
 }
 
-function StateView({ state }: { state: FolioState }) {
+function StateView({ state, result }: { state: FolioState; result: OperationResult | null }) {
   switch (state.kind) {
     case "loading":
       return <p className="text-muted-foreground">Loading…</p>;
@@ -39,13 +50,13 @@ function StateView({ state }: { state: FolioState }) {
     case "error":
       return <Message title="Something went wrong" body={state.message} tone="danger" />;
     case "ready":
-      return <ReadyView state={state} />;
+      return <ReadyView state={state} result={result} />;
   }
 }
 
-function ReadyView({ state }: { state: Extract<FolioState, { kind: "ready" }> }) {
-  const onMainVersion = state.branch !== null && state.branch === state.defaultBranch;
-  const unsaved = state.changedFiles.length;
+function ReadyView({ state, result }: { state: ReadyState; result: OperationResult | null }) {
+  const onPublished = state.branch !== null && state.branch === state.defaultBranch;
+  const changed = state.changedFiles.length;
 
   return (
     <>
@@ -64,29 +75,236 @@ function ReadyView({ state }: { state: Extract<FolioState, { kind: "ready" }> })
 
       <Card>
         <p className="text-xs uppercase tracking-wide text-muted-foreground">
-          {onMainVersion ? "You are viewing" : "Current draft"}
+          {onPublished ? "You are viewing" : "Current draft"}
         </p>
         <p className="font-medium break-all">
-          {onMainVersion ? "The published version" : (state.branch ?? "No draft selected")}
+          {onPublished ? "The published version" : (state.branch ?? "No draft selected")}
         </p>
-        {unsaved > 0 && (
+
+        {onPublished && changed > 0 && (
+          <div>
+            <p className="text-warning">You have changes that aren't in a draft yet.</p>
+            <p className="text-muted-foreground">Create a draft to keep them. Your changes come with you.</p>
+          </div>
+        )}
+        {!onPublished && changed === 0 && (
+          <p className="text-muted-foreground">Everything is saved in a version.</p>
+        )}
+        {!onPublished && changed > 0 && (
           <p className="text-warning">
-            {unsaved === 1 ? "1 file with unsaved changes" : `${unsaved} files with unsaved changes`}
+            {changed === 1
+              ? "1 file changed since your last version"
+              : `${changed} files changed since your last version`}
           </p>
         )}
+        {changed > 0 && <ChangedFiles files={state.changedFiles} />}
       </Card>
 
-      {onMainVersion ? (
-        <Button width="full" disabled title="Coming soon">
-          New draft
-        </Button>
+      {onPublished ? (
+        <NewDraft state={state} result={result} primary />
       ) : (
-        <Button width="full" disabled title="Coming soon">
-          Save version
-        </Button>
+        <>
+          <SaveVersion state={state} result={result} />
+          {changed === 0 && <NewDraft state={state} result={result} />}
+        </>
       )}
     </>
   );
+}
+
+const MAX_FILES_SHOWN = 8;
+
+function ChangedFiles({ files }: { files: string[] }) {
+  const shown = files.slice(0, MAX_FILES_SHOWN);
+  return (
+    <ul className="flex flex-col gap-0.5">
+      {shown.map((file) => (
+        <li key={file} className="truncate">
+          <button
+            type="button"
+            className="cursor-pointer text-link hover:underline text-left"
+            title={file}
+            onClick={() => vscode.postMessage({ type: "open-file", path: file })}
+          >
+            {file}
+          </button>
+        </li>
+      ))}
+      {files.length > shown.length && (
+        <li className="text-muted-foreground">and {files.length - shown.length} more</li>
+      )}
+    </ul>
+  );
+}
+
+/**
+ * Tracks one operation from click to result: busy while waiting, the error if
+ * it failed, and `onDone` once it succeeded.
+ */
+function useOperation(operation: Operation, result: OperationResult | null, onDone: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const handled = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!busy || !result || result.operation !== operation || handled.current === result.id) return;
+    handled.current = result.id;
+    setBusy(false);
+    if (result.ok) {
+      setError(null);
+      onDone();
+    } else {
+      setError(result.error);
+    }
+  }, [result, busy, operation, onDone]);
+
+  const start = () => {
+    handled.current = result?.id ?? null;
+    setError(null);
+    setBusy(true);
+  };
+  return { busy, error, start, clearError: () => setError(null) };
+}
+
+function NewDraft({
+  state,
+  result,
+  primary = false,
+}: {
+  state: ReadyState;
+  result: OperationResult | null;
+  primary?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const close = () => {
+    setOpen(false);
+    setTitle("");
+  };
+  const op = useOperation("create-draft", result, close);
+
+  if (!open) {
+    return (
+      <Button width="full" variant={primary ? "primary" : "secondary"} onClick={() => setOpen(true)}>
+        New draft
+      </Button>
+    );
+  }
+
+  const valid = slugify(title).length > 0;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid || op.busy) return;
+    op.start();
+    vscode.postMessage({ type: "create-draft", title });
+  };
+
+  return (
+    <Card>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+        <label className="flex flex-col gap-1">
+          <span className="font-medium">What are you working on?</span>
+          <Input
+            autoFocus
+            value={title}
+            placeholder="e.g. December fees"
+            disabled={op.busy}
+            onChange={(event) => {
+              setTitle(event.target.value);
+              op.clearError();
+            }}
+          />
+        </label>
+        <p className="text-xs text-muted-foreground break-all">
+          {valid
+            ? `Draft name: ${buildBranchName(title, state.branchPrefix)}`
+            : "Use at least one letter or number."}
+        </p>
+        {op.error && <p className="text-danger">{op.error}</p>}
+        <div className="flex gap-2">
+          <Button type="submit" disabled={!valid || op.busy}>
+            {op.busy ? "Creating…" : "Create draft"}
+          </Button>
+          <Button type="button" variant="secondary" disabled={op.busy} onClick={close}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function SaveVersion({ state, result }: { state: ReadyState; result: OperationResult | null }) {
+  const [open, setOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const close = () => {
+    setOpen(false);
+    setMessage("");
+  };
+  const op = useOperation("save-version", result, close);
+  const nothingToSave = state.changedFiles.length === 0;
+
+  if (!open) {
+    return (
+      <Button
+        width="full"
+        disabled={nothingToSave}
+        title={nothingToSave ? "Edit a file first" : undefined}
+        onClick={() => setOpen(true)}
+      >
+        Save version
+      </Button>
+    );
+  }
+
+  const valid = message.trim().length > 0;
+  const submit = (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!valid || op.busy) return;
+    op.start();
+    vscode.postMessage({ type: "save-version", message });
+  };
+
+  return (
+    <Card>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+        <label className="flex flex-col gap-1">
+          <span className="font-medium">What changed?</span>
+          <Textarea
+            autoFocus
+            value={message}
+            placeholder="e.g. Update EUR and USD fees for December"
+            disabled={op.busy}
+            onChange={(event) => {
+              setMessage(event.target.value);
+              op.clearError();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit();
+            }}
+          />
+        </label>
+        <p className="text-xs text-muted-foreground">
+          Your colleagues will read this when they review the draft.
+        </p>
+        {op.error && <p className="text-danger">{op.error}</p>}
+        <div className="flex gap-2">
+          <Button type="submit" disabled={!valid || op.busy}>
+            {op.busy ? "Saving…" : "Save version"}
+          </Button>
+          <Button type="button" variant="secondary" disabled={op.busy} onClick={close}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function escapeTo(close: () => void, busy: boolean) {
+  return (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !busy) close();
+  };
 }
 
 function Message({

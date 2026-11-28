@@ -12,8 +12,8 @@ turns Git into something that feels like a shared drive with drafts:
 | pull request + merge | **Create PR** → **Publish** |
 | reflog / backups | **Version history** → **Restore** |
 
-> Status: early preview. The panel shows the state of your repository; drafts,
-> saving and syncing are being built now. See the [roadmap](#roadmap).
+> Status: early preview. You can create drafts and save versions; syncing and
+> pull requests are being built now. See the [roadmap](#roadmap).
 
 ## Principles
 
@@ -32,8 +32,8 @@ turns Git into something that feels like a shared drive with drafts:
 - [x] Panel with repository state
 - [x] Safety points engine: snapshot, list, restore, prune (`@folio/core`)
 - [ ] Safety points taken automatically before every operation (as each operation lands)
-- [ ] New draft (branch name generated from the title, following your team's convention)
-- [ ] Save version (with a required message)
+- [x] New draft (branch name generated from the title, with your team's prefix)
+- [x] Save version (with a required message)
 - [ ] Safe sync with `main` (rebase that never leaves you stuck)
 - [ ] Create PR (optional reviewers, suggestion to combine versions)
 

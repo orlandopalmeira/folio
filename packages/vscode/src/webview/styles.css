@@ -20,6 +20,11 @@
   --color-warning: var(--vscode-editorWarning-foreground);
   --color-danger: var(--vscode-errorForeground);
   --color-ring: var(--vscode-focusBorder);
+  --color-input: var(--vscode-input-background);
+  --color-input-foreground: var(--vscode-input-foreground);
+  --color-input-border: var(--vscode-input-border, transparent);
+  --color-placeholder: var(--vscode-input-placeholderForeground);
+  --color-link: var(--vscode-textLink-foreground);
   --font-sans: var(--vscode-font-family);
 }
 

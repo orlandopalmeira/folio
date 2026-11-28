@@ -71,6 +71,16 @@
           "group": "navigation"
         }
       ]
+    },
+    "configuration": {
+      "title": "Folio",
+      "properties": {
+        "folio.branchPrefix": {
+          "type": "string",
+          "default": "feature/",
+          "markdownDescription": "Added to the start of every new draft's name, to follow your team's naming convention (for example `feature/` or `support/`). Leave empty for no prefix."
+        }
+      }
     }
   },
   "scripts": {

@@ -13,11 +13,25 @@ export type FolioState =
       /** Null when HEAD is detached. */
       branch: string | null;
       defaultBranch: string | null;
+      /** Files changed since the last saved version. */
       changedFiles: string[];
       operationInProgress: boolean;
+      /** Prefix new drafts get, from the user's settings (e.g. "feature/"). */
+      branchPrefix: string;
     }
   | { kind: "error"; message: string };
 
-export type HostToWebview = { type: "state"; state: FolioState };
+export type Operation = "create-draft" | "save-version";
 
-export type WebviewToHost = { type: "ready" } | { type: "refresh" };
+export type HostToWebview =
+  | { type: "state"; state: FolioState }
+  /** Sent once an operation the webview asked for has finished. */
+  | { type: "operation-result"; operation: Operation; ok: true }
+  | { type: "operation-result"; operation: Operation; ok: false; error: string };
+
+export type WebviewToHost =
+  | { type: "ready" }
+  | { type: "refresh" }
+  | { type: "create-draft"; title: string }
+  | { type: "save-version"; message: string }
+  | { type: "open-file"; path: string };

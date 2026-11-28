@@ -10,6 +10,9 @@ export function activate(context: vscode.ExtensionContext): void {
     // Keep the panel in sync with what the user does in the editor.
     vscode.workspace.onDidSaveTextDocument(() => provider.refresh()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => provider.refresh()),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("folio")) provider.refresh();
+    }),
     vscode.window.onDidChangeWindowState((state) => {
       if (state.focused) provider.refresh();
     }),
