@@ -4,6 +4,9 @@
  * The core never spawns processes or touches the filesystem directly: it asks a
  * GitRunner to execute git commands. A Node implementation lives in
  * `@folio/core/node`; other environments (browser, tests) can provide their own.
+ *
+ * Implementations must run git with the C locale (LC_ALL=C): the core reads a
+ * few of git's human-readable messages, which are translated otherwise.
  */
 export interface GitRunner {
   run(args: readonly string[], options?: GitRunOptions): Promise<GitResult>;

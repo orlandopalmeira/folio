@@ -38,7 +38,8 @@ describe("Repository", () => {
     expect(await repo.defaultBranch()).toBe("main");
   });
 
-  it("detects an interrupted rebase", async () => {
+  /** Ana and Rui both change EUR; Rui pushes first. */
+  async function conflictingChanges(): Promise<void> {
     const rui = await sandbox.clone("rui");
     await writeFile(join(rui, "fees.csv"), "currency,fee\nEUR,2.0\n");
     await sandbox.git(rui, "commit", "-am", "Rui changes EUR");
@@ -47,9 +48,39 @@ describe("Repository", () => {
     await writeFile(join(dir, "fees.csv"), "currency,fee\nEUR,1.6\n");
     await sandbox.git(dir, "commit", "-am", "Ana changes EUR");
     await sandbox.git(dir, "fetch", "origin");
+  }
+
+  it("detects an interrupted rebase", async () => {
+    await conflictingChanges();
     await new NodeGitRunner(dir).run(["rebase", "origin/main"], { allowFailure: true });
 
     expect(await repo.isOperationInProgress()).toBe(true);
     expect(await repo.currentBranch()).toBeNull();
+  });
+
+  it("detects an interrupted merge", async () => {
+    await conflictingChanges();
+    await new NodeGitRunner(dir).run(["merge", "origin/main"], { allowFailure: true });
+
+    expect(await repo.isOperationInProgress()).toBe(true);
+  });
+
+  it("knows a rebase is over once it has been finished", async () => {
+    await conflictingChanges();
+    await new NodeGitRunner(dir).run(["rebase", "origin/main"], { allowFailure: true });
+    await writeFile(join(dir, "fees.csv"), "currency,fee\nEUR,1.6\n");
+    await sandbox.git(dir, "add", "fees.csv");
+    await sandbox.git(dir, "rebase", "--continue");
+
+    expect(await repo.isOperationInProgress()).toBe(false);
+  });
+
+  it("ignores a stale REBASE_HEAD left behind by an old rebase", async () => {
+    // Git does not always delete REBASE_HEAD when a rebase ends. A leftover one
+    // made Folio claim an update was interrupted in a perfectly clean repository.
+    await sandbox.git(dir, "update-ref", "REBASE_HEAD", "HEAD");
+
+    expect(await repo.isOperationInProgress()).toBe(false);
+    expect(await repo.status()).toMatchObject({ branch: "main", operationInProgress: false });
   });
 });

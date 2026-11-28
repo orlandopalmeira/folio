@@ -38,13 +38,32 @@ export class Repository {
   }
 
   async isOperationInProgress(): Promise<boolean> {
-    for (const ref of ["REBASE_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
+    // Git deletes these when the operation ends, so their presence is reliable.
+    for (const ref of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
       const result = await this.git.run(["rev-parse", "--quiet", "--verify", ref], {
         allowFailure: true,
       });
       if (result.exitCode === 0) return true;
     }
-    return false;
+    return this.isRebaseInProgress();
+  }
+
+  /**
+   * REBASE_HEAD is NOT a reliable signal: git leaves it behind after a rebase
+   * that stopped on a conflict is continued to the end. So, like `git status`,
+   * we rely on the rebase state directories, which git reports in its status
+   * header. Requires the runner to use the C locale (see GitRunner).
+   */
+  private async isRebaseInProgress(): Promise<boolean> {
+    const result = await this.git.run([
+      "--no-optional-locks",
+      "status",
+      "--no-ahead-behind",
+      "--untracked-files=no",
+    ]);
+    return /rebase in progress|You are currently rebasing|in the middle of an am session/.test(
+      result.stdout,
+    );
   }
 
   /** The remote's default branch (e.g. "main"), as known locally. */
