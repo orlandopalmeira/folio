@@ -41,10 +41,11 @@ export class NodeGitRunner implements GitRunner {
       });
 
       if (child.stdin) {
-        // git may exit before reading all of its input (EPIPE). That is not a
-        // failure of the command itself: its exit code decides the outcome.
+        // git may exit before reading all of its input: a closed pipe surfaces
+        // as EPIPE on Unix and EOF on Windows. That is not a failure of the
+        // command itself: its exit code decides the outcome.
         child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-          if (error.code !== "EPIPE") reject(error);
+          if (error.code !== "EPIPE" && error.code !== "EOF") reject(error);
         });
         child.stdin.end(options.input);
       }
