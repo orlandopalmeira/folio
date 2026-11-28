@@ -4,3 +4,10 @@ export { Repository, parsePorcelainZ } from "./git/Repository.js";
 export type { RepositoryStatus } from "./git/Repository.js";
 export { slugify, buildBranchName, validateBranchName } from "./drafts/branchName.js";
 export type { BranchNameProblem } from "./drafts/branchName.js";
+export { SafetyPoints, SafetyPointError, SAFETY_POINTS_NAMESPACE } from "./safety/SafetyPoints.js";
+export type {
+  SafetyPoint,
+  SafetyPointReason,
+  SafetyPointsOptions,
+  SafetyPointErrorCode,
+} from "./safety/SafetyPoints.js";

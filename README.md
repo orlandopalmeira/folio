@@ -30,7 +30,8 @@ turns Git into something that feels like a shared drive with drafts:
 
 **v0.1**
 - [x] Panel with repository state
-- [ ] Automatic safety points before every operation
+- [x] Safety points engine: snapshot, list, restore, prune (`@folio/core`)
+- [ ] Safety points taken automatically before every operation (as each operation lands)
 - [ ] New draft (branch name generated from the title, following your team's convention)
 - [ ] Save version (with a required message)
 - [ ] Safe sync with `main` (rebase that never leaves you stuck)

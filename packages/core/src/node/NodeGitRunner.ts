@@ -19,6 +19,7 @@ export class NodeGitRunner implements GitRunner {
           GIT_EDITOR: "true",
           GIT_PAGER: "cat",
           LC_ALL: "C",
+          ...options.env,
         },
         // Only open stdin when there is something to send; otherwise git gets
         // no stdin at all and can never block waiting for it.

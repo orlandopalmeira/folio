@@ -17,6 +17,8 @@ export interface GitRunOptions {
   allowFailure?: boolean;
   /** Data written to the command's stdin. */
   input?: string;
+  /** Extra environment variables for this command (e.g. GIT_INDEX_FILE). */
+  env?: Readonly<Record<string, string>>;
 }
 
 export interface GitResult {

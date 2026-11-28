@@ -28,9 +28,16 @@ export class Sandbox {
     return join(this.root, "remote.git");
   }
 
-  async clone(name: string): Promise<string> {
-    await this.git(this.root, "clone", this.remote, name);
+  /**
+   * Clones the remote. Line ending conversion is pinned (off by default) so
+   * tests behave the same on every OS, whatever the machine's global config
+   * (GitHub's Windows runners set core.autocrlf=true).
+   */
+  async clone(name: string, options: { autocrlf?: boolean } = {}): Promise<string> {
+    const autocrlf = String(options.autocrlf ?? false);
+    await this.git(this.root, "-c", `core.autocrlf=${autocrlf}`, "clone", this.remote, name);
     const dir = join(this.root, name);
+    await this.git(dir, "config", "core.autocrlf", autocrlf);
     await this.git(dir, "config", "user.name", "Test User");
     await this.git(dir, "config", "user.email", "test@example.com");
     await this.git(dir, "config", "commit.gpgsign", "false");
