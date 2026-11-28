@@ -6,13 +6,18 @@ import {
   DraftError,
   Drafts,
   GitCommandError,
+  GitHubError,
+  Publish,
+  PublishError,
   Repository,
   Sync,
   SyncError,
   type CombinePlan,
+  type PullRequest,
 } from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
 import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
+import { GitHubAccess } from "./GitHubAccess.js";
 
 export class FolioViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "folio.home";
@@ -22,6 +27,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   /** Choices waiting for the user after a sync with clashes. */
   private plan: CombinePlan | null = null;
   private lastFetch = 0;
+  private readonly github = new GitHubAccess();
+  /** Last known pull request, and the branch it belongs to. */
+  private pullRequest: { branch: string; pr: PullRequest | null } | null = null;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
@@ -40,7 +48,12 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
-    this.post({ type: "state", state: await readState(this.offline) });
+    const state = await readState(this.offline);
+    if (state.kind === "ready") {
+      const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
+      state.pullRequest = known;
+    }
+    this.post({ type: "state", state });
   }
 
   private async handle(message: WebviewToHost): Promise<void> {
@@ -77,6 +90,47 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
           }
         }, "Done. Your draft now has your changes and the published ones.");
       }
+      case "open-pr-form":
+        return this.openPullRequestForm();
+      case "create-pr":
+        return this.run(
+          "create-pr",
+          async (git) => {
+            const remote = await this.github.remote(git);
+            const client = await this.github.client(true);
+            if (!remote || !client) throw new Error("Sign in to GitHub to create a pull request.");
+            const publish = new Publish(git);
+            if (message.combine) await publish.combineVersions();
+            await publish.send(await this.github.pushEnv(remote.url));
+            const info = await publish.info();
+            if (!info) throw new Error("Open a draft first.");
+            const pr = await client.github.createPullRequest(remote.repo, {
+              title: message.title.trim(),
+              body: message.body.trim(),
+              head: info.branch,
+              base: info.published,
+              reviewers: message.reviewers,
+            });
+            this.pullRequest = { branch: info.branch, pr };
+          },
+          "Pull request created. Your colleagues can now review it.",
+        );
+      case "send-draft":
+        return this.run(
+          "send-draft",
+          async (git) => {
+            const remote = await this.github.remote(git);
+            if (!remote) throw new Error("This folder isn't connected to GitHub.");
+            await new Publish(git).send(await this.github.pushEnv(remote.url));
+            await this.loadPullRequest(git, false);
+          },
+          "The pull request now has your latest versions.",
+        );
+      case "open-url":
+        if (/^https:\/\/github\.com\//.test(message.url)) {
+          await vscode.env.openExternal(vscode.Uri.parse(message.url));
+        }
+        return;
       case "open-file": {
         const folder = vscode.workspace.workspaceFolders?.[0];
         if (!folder) return;
@@ -96,8 +150,43 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder || Date.now() - this.lastFetch < minInterval) return;
     this.lastFetch = Date.now();
-    this.offline = !(await new Sync(new NodeGitRunner(folder.uri.fsPath)).fetch());
+    const git = new NodeGitRunner(folder.uri.fsPath);
+    this.offline = !(await new Sync(git).fetch());
+    if (!this.offline) await this.loadPullRequest(git, false).catch(() => undefined);
     await this.refresh();
+  }
+
+  /** Looks up the current draft's pull request. Never asks the user to sign in. */
+  private async loadPullRequest(git: NodeGitRunner, interactive: boolean): Promise<void> {
+    const branch = await new Repository(git).currentBranch();
+    const remote = await this.github.remote(git);
+    if (!branch || !remote) return;
+    const client = await this.github.client(interactive);
+    if (!client) return;
+    this.pullRequest = { branch, pr: await client.github.findPullRequest(remote.repo, branch) };
+  }
+
+  private async openPullRequestForm(): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return;
+    const git = new NodeGitRunner(folder.uri.fsPath);
+    try {
+      const remote = await this.github.remote(git);
+      if (!remote) throw new Error("This folder isn't connected to a GitHub repository.");
+      const client = await this.github.client(true);
+      if (!client) throw new Error("Sign in to GitHub to create a pull request.");
+      const publish = new Publish(git);
+      const [text, info, people] = await Promise.all([
+        publish.suggestedText(),
+        publish.info(),
+        client.github.reviewers(remote.repo, client.login).catch(() => []),
+      ]);
+      if (!info || info.versions === 0) throw new Error("Save a version before creating a pull request.");
+      this.post({ type: "pr-form", form: { ...text, versions: info.versions, people } });
+      this.post({ type: "operation-result", operation: "open-pr-form", ok: true });
+    } catch (error) {
+      this.post({ type: "operation-result", operation: "open-pr-form", ok: false, error: describeError(error) });
+    }
   }
 
   private async sync(): Promise<void> {
@@ -159,10 +248,12 @@ async function readState(offline: boolean): Promise<FolioState> {
 
   try {
     const repo = new Repository(git);
-    const [status, defaultBranch, sync] = await Promise.all([
+    const [status, defaultBranch, sync, draft, remote] = await Promise.all([
       repo.status(),
       repo.defaultBranch(),
       new Sync(git).status(),
+      new Publish(git).info(),
+      new GitHubAccess().remote(git),
     ]);
     return {
       kind: "ready",
@@ -171,6 +262,9 @@ async function readState(offline: boolean): Promise<FolioState> {
       branchPrefix: branchPrefix(),
       sync,
       offline,
+      draft,
+      githubRepo: remote ? `${remote.repo.owner}/${remote.repo.repo}` : null,
+      pullRequest: null,
       ...status,
     };
   } catch (error) {
@@ -184,8 +278,20 @@ function branchPrefix(): string {
 
 /** Turns a failure into a sentence a non-engineer can act on. */
 function describeError(error: unknown): string {
-  if (error instanceof DraftError || error instanceof SyncError || error instanceof CombineError) {
+  if (
+    error instanceof DraftError ||
+    error instanceof SyncError ||
+    error instanceof CombineError ||
+    error instanceof PublishError
+  ) {
     return error.message;
+  }
+  if (error instanceof GitHubError) {
+    if (error.status === 401) return "Your GitHub sign-in expired. Try again to sign in.";
+    if (error.status === 403 || error.status === 404) {
+      return "GitHub didn't let your account do this in this repository. Ask for access to it.";
+    }
+    return `GitHub refused this: ${error.message}`;
   }
   if (error instanceof GitCommandError) {
     if (/Please tell me who you are|empty ident/.test(error.result.stderr)) {

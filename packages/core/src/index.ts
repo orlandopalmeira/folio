@@ -19,3 +19,7 @@ export { mergeCsv, parseCsv, detectKeyColumn, detectDelimiter } from "./merge/cs
 export type { CsvConflict, CsvMergeResult, CsvTable, CsvRecord, Side } from "./merge/csv.js";
 export { Combine, CombineError } from "./drafts/Combine.js";
 export type { CombinePlan, Conflict, FileConflict, CombineErrorCode } from "./drafts/Combine.js";
+export { GitHub, GitHubError, parseGitHubRemote, summarizeReviews } from "./github/GitHub.js";
+export type { GitHubRepo, PullRequest, ReviewState, Person, FetchLike } from "./github/GitHub.js";
+export { Publish, PublishError } from "./drafts/Publish.js";
+export type { DraftInfo, PublishErrorCode } from "./drafts/Publish.js";

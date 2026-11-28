@@ -1,4 +1,4 @@
-import type { CombinePlan, Side } from "@folio/core";
+import type { CombinePlan, DraftInfo, Person, PullRequest, Side } from "@folio/core";
 
 /**
  * The contract between the extension host and the webview.
@@ -24,13 +24,36 @@ export type FolioState =
       sync: { published: string; ahead: number; behind: number } | null;
       /** True when the last attempt to reach GitHub failed. */
       offline: boolean;
+      /** The current draft's versions and what was sent; null on the published version. */
+      draft: DraftInfo | null;
+      /** "owner/repo" when the folder comes from github.com. */
+      githubRepo: string | null;
+      /** The current draft's pull request, as last seen on GitHub. */
+      pullRequest: PullRequest | null;
     }
   | { kind: "error"; message: string };
 
-export type Operation = "create-draft" | "save-version" | "sync" | "combine";
+export type Operation =
+  | "create-draft"
+  | "save-version"
+  | "sync"
+  | "combine"
+  | "open-pr-form"
+  | "create-pr"
+  | "send-draft";
+
+/** What the "Create pull request" form starts with. */
+export interface PullRequestForm {
+  title: string;
+  body: string;
+  versions: number;
+  /** People who can be asked to review. */
+  people: Person[];
+}
 
 export type HostToWebview =
   | { type: "state"; state: FolioState }
+  | { type: "pr-form"; form: PullRequestForm }
   /** Choices waiting for the user after a sync with clashes; null when none. */
   | { type: "combine-plan"; plan: CombinePlan | null }
   /** Sent once an operation the webview asked for has finished. */
@@ -53,4 +76,9 @@ export type WebviewToHost =
   /** Answers by conflict id. */
   | { type: "finish-combine"; answers: Record<string, Side> }
   | { type: "cancel-combine" }
+  | { type: "open-pr-form" }
+  | { type: "create-pr"; title: string; body: string; reviewers: string[]; combine: boolean }
+  /** Sends new versions to an existing pull request. */
+  | { type: "send-draft" }
+  | { type: "open-url"; url: string }
   | { type: "open-file"; path: string };

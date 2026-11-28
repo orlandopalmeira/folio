@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { buildBranchName, slugify } from "@folio/core";
 import type { CombinePlan, Conflict, Side } from "@folio/core";
-import type { FolioState, HostToWebview, Operation } from "../shared/messages";
+import type { FolioState, HostToWebview, Operation, PullRequestForm } from "../shared/messages";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
@@ -17,6 +17,7 @@ export function App() {
   const [state, setState] = useState<FolioState>({ kind: "loading" });
   const [result, setResult] = useState<OperationResult | null>(null);
   const [plan, setPlan] = useState<CombinePlan | null>(null);
+  const [prForm, setPrForm] = useState<PullRequestForm | null>(null);
 
   useEffect(() => {
     let id = 0;
@@ -25,6 +26,7 @@ export function App() {
       if (message.type === "state") setState(message.state);
       if (message.type === "operation-result") setResult({ ...message, id: ++id });
       if (message.type === "combine-plan") setPlan(message.plan);
+      if (message.type === "pr-form") setPrForm(message.form);
     };
     window.addEventListener("message", onMessage);
     vscode.postMessage({ type: "ready" });
@@ -33,7 +35,13 @@ export function App() {
 
   return (
     <main className="flex flex-col gap-3 p-3">
-      <StateView state={state} result={result} plan={plan} />
+      <StateView
+        state={state}
+        result={result}
+        plan={plan}
+        prForm={prForm}
+        closePrForm={() => setPrForm(null)}
+      />
     </main>
   );
 }
@@ -41,9 +49,11 @@ export function App() {
 interface ViewProps {
   result: OperationResult | null;
   plan: CombinePlan | null;
+  prForm: PullRequestForm | null;
+  closePrForm: () => void;
 }
 
-function StateView({ state, result, plan }: ViewProps & { state: FolioState }) {
+function StateView({ state, ...props }: ViewProps & { state: FolioState }) {
   switch (state.kind) {
     case "loading":
       return <p className="text-muted-foreground">Loading…</p>;
@@ -59,11 +69,11 @@ function StateView({ state, result, plan }: ViewProps & { state: FolioState }) {
     case "error":
       return <Message title="Something went wrong" body={state.message} tone="danger" />;
     case "ready":
-      return <ReadyView state={state} result={result} plan={plan} />;
+      return <ReadyView state={state} {...props} />;
   }
 }
 
-function ReadyView({ state, result, plan }: ViewProps & { state: ReadyState }) {
+function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { state: ReadyState }) {
   const onPublished = state.branch !== null && state.branch === state.defaultBranch;
   const changed = state.changedFiles.length;
 
@@ -120,6 +130,9 @@ function ReadyView({ state, result, plan }: ViewProps & { state: ReadyState }) {
       ) : (
         <>
           <SaveVersion state={state} result={result} />
+          {!plan && (
+            <PullRequestSection state={state} result={result} form={prForm} closeForm={closePrForm} />
+          )}
           {changed === 0 && <NewDraft state={state} result={result} />}
         </>
       )}
@@ -371,6 +384,232 @@ function Choice({
   );
 }
 
+/**
+ * Everything about sharing the draft: creating its pull request, showing how
+ * the review is going, and sending new versions to it.
+ */
+function PullRequestSection({
+  state,
+  result,
+  form,
+  closeForm,
+}: {
+  state: ReadyState;
+  result: OperationResult | null;
+  form: PullRequestForm | null;
+  closeForm: () => void;
+}) {
+  const opening = useOperation("open-pr-form", result, () => undefined);
+  const sending = useOperation("send-draft", result, () => undefined);
+  const [notice, setNotice] = useState<string | null>(null);
+  const handled = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!result || handled.current === result.id || !result.ok) return;
+    if (result.operation !== "create-pr" && result.operation !== "send-draft") return;
+    handled.current = result.id;
+    setNotice(result.notice ?? null);
+  }, [result]);
+
+  const { draft, pullRequest: pr } = state;
+  if (!draft || !state.githubRepo) return null;
+  if (form) return <CreatePullRequestForm form={form} result={result} close={closeForm} />;
+
+  const unsaved = state.changedFiles.length > 0;
+  const open = pr && pr.state === "open";
+
+  if (!open) {
+    if (pr?.state === "merged") {
+      return (
+        <Card>
+          <p className="font-medium text-success">Published ✓</p>
+          <p className="text-muted-foreground">
+            Pull request <PrLink pr={pr} /> was merged. Your changes are in the published version.
+          </p>
+        </Card>
+      );
+    }
+    if (draft.versions === 0) return null;
+    return (
+      <div className="flex flex-col gap-1">
+        <Button
+          width="full"
+          variant="secondary"
+          disabled={opening.busy}
+          onClick={() => {
+            opening.start();
+            vscode.postMessage({ type: "open-pr-form" });
+          }}
+        >
+          {opening.busy ? "Connecting to GitHub…" : "Create pull request"}
+        </Button>
+        {unsaved && (
+          <p className="text-xs text-muted-foreground">Changes not saved as a version won't be included.</p>
+        )}
+        {opening.error && <p className="text-danger">{opening.error}</p>}
+        {notice && <p className="text-success">{notice}</p>}
+      </div>
+    );
+  }
+
+  const review = {
+    approved: { text: "Approved ✓ Ready to be published.", tone: "text-success" },
+    "changes-requested": { text: "Changes were requested. Open it to see the comments.", tone: "text-warning" },
+    waiting: {
+      text:
+        pr.requestedReviewers.length > 0
+          ? `Waiting for review from ${pr.requestedReviewers.join(", ")}.`
+          : "Waiting for review.",
+      tone: "text-muted-foreground",
+    },
+  }[pr.review];
+
+  return (
+    <Card>
+      <p className="text-xs uppercase tracking-wide text-muted-foreground">Pull request</p>
+      <p className="font-medium break-words">
+        {pr.title} <PrLink pr={pr} />
+      </p>
+      <p className={review.tone}>{pr.draft ? "Marked as draft on GitHub." : review.text}</p>
+      {draft.unsent > 0 && (
+        <>
+          <p className="text-warning">
+            {draft.unsent === 1
+              ? "1 version isn't in the pull request yet."
+              : `${draft.unsent} versions aren't in the pull request yet.`}
+          </p>
+          <Button
+            width="full"
+            variant="secondary"
+            disabled={sending.busy}
+            onClick={() => {
+              setNotice(null);
+              sending.start();
+              vscode.postMessage({ type: "send-draft" });
+            }}
+          >
+            {sending.busy ? "Sending…" : "Update pull request"}
+          </Button>
+        </>
+      )}
+      {sending.error && <p className="text-danger">{sending.error}</p>}
+      {notice && <p className="text-success">{notice}</p>}
+    </Card>
+  );
+}
+
+function PrLink({ pr }: { pr: { number: number; url: string } }) {
+  return (
+    <button
+      type="button"
+      className="cursor-pointer text-link hover:underline"
+      onClick={() => vscode.postMessage({ type: "open-url", url: pr.url })}
+    >
+      #{pr.number}
+    </button>
+  );
+}
+
+function CreatePullRequestForm({
+  form,
+  result,
+  close,
+}: {
+  form: PullRequestForm;
+  result: OperationResult | null;
+  close: () => void;
+}) {
+  const [title, setTitle] = useState(form.title);
+  const [body, setBody] = useState(form.body);
+  const [reviewers, setReviewers] = useState<string[]>([]);
+  const [combine, setCombine] = useState(form.versions > 1);
+  const op = useOperation("create-pr", result, close);
+  const valid = title.trim().length > 0;
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!valid || op.busy) return;
+    op.start();
+    vscode.postMessage({ type: "create-pr", title, body, reviewers, combine: combine && form.versions > 1 });
+  };
+
+  return (
+    <Card>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+        <p className="font-medium">Create pull request</p>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Title</span>
+          <Input autoFocus value={title} disabled={op.busy} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Description (optional)</span>
+          <Textarea value={body} disabled={op.busy} onChange={(e) => setBody(e.target.value)} />
+        </label>
+
+        {form.people.length > 0 && (
+          <fieldset className="flex flex-col gap-1">
+            <legend className="text-xs text-muted-foreground">
+              Reviewers (optional; GitHub may also add them automatically)
+            </legend>
+            <div className="flex flex-wrap gap-1">
+              {form.people.map((person) => {
+                const selected = reviewers.includes(person.login);
+                return (
+                  <button
+                    key={person.login}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={op.busy}
+                    onClick={() =>
+                      setReviewers((current) =>
+                        selected ? current.filter((l) => l !== person.login) : [...current, person.login],
+                      )
+                    }
+                    className={cn(
+                      "cursor-pointer rounded-sm border px-2 py-0.5 text-xs",
+                      selected ? "border-ring bg-secondary" : "border-border hover:bg-secondary/60",
+                    )}
+                  >
+                    {selected ? `✓ ${person.login}` : person.login}
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
+        {form.versions > 1 && (
+          <label className="flex items-start gap-2 rounded-sm border border-border p-2">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={combine}
+              disabled={op.busy}
+              onChange={(e) => setCombine(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Combine my {form.versions} versions into one</span>
+              <span className="block text-xs text-muted-foreground">
+                Reviewers see one clear change instead of many small steps. All your descriptions are kept.
+              </span>
+            </span>
+          </label>
+        )}
+
+        {op.error && <p className="text-danger">{op.error}</p>}
+        <div className="flex gap-2">
+          <Button type="submit" disabled={!valid || op.busy}>
+            {op.busy ? "Creating…" : "Create pull request"}
+          </Button>
+          <Button type="button" variant="secondary" disabled={op.busy} onClick={close}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
 const show = (value: string) => (value === "" ? "(empty)" : value);
 
 const MAX_FILES_SHOWN = 8;
@@ -509,6 +748,7 @@ function SaveVersion({ state, result }: { state: ReadyState; result: OperationRe
     return (
       <Button
         width="full"
+        variant={nothingToSave ? "secondary" : "primary"}
         disabled={nothingToSave}
         title={nothingToSave ? "Edit a file first" : undefined}
         onClick={() => setOpen(true)}
