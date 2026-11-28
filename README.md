@@ -38,8 +38,9 @@ turns Git into something that feels like a shared drive with drafts:
 - [ ] Create PR (optional reviewers, suggestion to combine versions)
 
 **Next**
-- [ ] Semantic merge for JSON + conflict cards
-- [ ] Semantic merge for CSV (row identity by key column)
+- [x] Conflict cards ("yours" or "theirs", per cell, row or file)
+- [x] Semantic merge for CSV (row identity by key column)
+- [ ] Semantic merge for JSON
 - [ ] Version history and restore
 - [ ] PR status and Publish
 - [ ] Branch naming from GitHub rulesets and existing branches
@@ -78,7 +79,7 @@ colleague's:
 
 ```bash
 pnpm demo setup                 # prints the folder to open in the F5 window
-pnpm demo colleague             # a colleague publishes a change that doesn't clash
+pnpm demo colleague             # a colleague changes the USD fee: Folio combines it with yours
 pnpm demo colleague --conflict  # a colleague changes the same EUR fee you did
 pnpm demo reset
 ```

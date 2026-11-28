@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { buildBranchName, slugify } from "@folio/core";
+import type { CombinePlan, Conflict, Side } from "@folio/core";
 import type { FolioState, HostToWebview, Operation } from "../shared/messages";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
+import { cn } from "@/lib/utils";
 import { vscode } from "@/lib/vscode";
 
 type ReadyState = Extract<FolioState, { kind: "ready" }>;
@@ -14,6 +16,7 @@ type OperationResult = Extract<HostToWebview, { type: "operation-result" }> & { 
 export function App() {
   const [state, setState] = useState<FolioState>({ kind: "loading" });
   const [result, setResult] = useState<OperationResult | null>(null);
+  const [plan, setPlan] = useState<CombinePlan | null>(null);
 
   useEffect(() => {
     let id = 0;
@@ -21,6 +24,7 @@ export function App() {
       const message = event.data;
       if (message.type === "state") setState(message.state);
       if (message.type === "operation-result") setResult({ ...message, id: ++id });
+      if (message.type === "combine-plan") setPlan(message.plan);
     };
     window.addEventListener("message", onMessage);
     vscode.postMessage({ type: "ready" });
@@ -29,12 +33,17 @@ export function App() {
 
   return (
     <main className="flex flex-col gap-3 p-3">
-      <StateView state={state} result={result} />
+      <StateView state={state} result={result} plan={plan} />
     </main>
   );
 }
 
-function StateView({ state, result }: { state: FolioState; result: OperationResult | null }) {
+interface ViewProps {
+  result: OperationResult | null;
+  plan: CombinePlan | null;
+}
+
+function StateView({ state, result, plan }: ViewProps & { state: FolioState }) {
   switch (state.kind) {
     case "loading":
       return <p className="text-muted-foreground">Loading…</p>;
@@ -50,11 +59,11 @@ function StateView({ state, result }: { state: FolioState; result: OperationResu
     case "error":
       return <Message title="Something went wrong" body={state.message} tone="danger" />;
     case "ready":
-      return <ReadyView state={state} result={result} />;
+      return <ReadyView state={state} result={result} plan={plan} />;
   }
 }
 
-function ReadyView({ state, result }: { state: ReadyState; result: OperationResult | null }) {
+function ReadyView({ state, result, plan }: ViewProps & { state: ReadyState }) {
   const onPublished = state.branch !== null && state.branch === state.defaultBranch;
   const changed = state.changedFiles.length;
 
@@ -100,7 +109,11 @@ function ReadyView({ state, result }: { state: ReadyState; result: OperationResu
         {changed > 0 && <ChangedFiles files={state.changedFiles} />}
       </Card>
 
-      <SyncAction state={state} result={result} onPublished={onPublished} />
+      {plan ? (
+        <CombinePanel plan={plan} result={result} />
+      ) : (
+        <SyncAction state={state} result={result} onPublished={onPublished} />
+      )}
 
       {onPublished ? (
         <NewDraft state={state} result={result} primary />
@@ -148,7 +161,8 @@ function SyncAction({
   const handled = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!result || result.operation !== "sync" || handled.current === result.id) return;
+    if (!result || handled.current === result.id) return;
+    if (result.operation !== "sync" && result.operation !== "combine") return;
     handled.current = result.id;
     setNotice(result.ok ? (result.notice ?? null) : null);
     setFiles(result.ok ? [] : (result.files ?? []));
@@ -194,6 +208,170 @@ function SyncAction({
     </Card>
   );
 }
+
+/**
+ * The choices left after a sync with clashes. Nothing has changed in the
+ * user's files yet; cancelling is always safe.
+ */
+function CombinePanel({ plan, result }: { plan: CombinePlan; result: OperationResult | null }) {
+  const [answers, setAnswers] = useState<Record<string, Side>>({});
+  const op = useOperation("combine", result, () => setAnswers({}));
+  const them = plan.theirName || "the published version";
+  const theirs = plan.theirName ? `${plan.theirName}'s` : "Published";
+  const count = plan.conflicts.length;
+  const answered = plan.conflicts.filter((c) => answers[c.id]).length;
+
+  return (
+    <Card>
+      <p className="font-medium">
+        {count === 0
+          ? `Folio can combine your changes with ${them}'s`
+          : count === 1
+            ? `1 change clashes with ${them}'s`
+            : `${count} changes clash with ${them}'s`}
+      </p>
+      <p className="text-muted-foreground">
+        {count === 0
+          ? "Nothing clashes once rows are compared one by one."
+          : "Choose which value to keep. Nothing changes until you press Finish."}
+      </p>
+
+      {plan.conflicts.map((conflict) => (
+        <ConflictCard
+          key={conflict.id}
+          conflict={conflict}
+          theirs={theirs}
+          answer={answers[conflict.id]}
+          disabled={op.busy}
+          onAnswer={(side) => setAnswers((current) => ({ ...current, [conflict.id]: side }))}
+        />
+      ))}
+
+      {plan.autoMerged.length > 0 && (
+        <p className="text-xs text-muted-foreground break-all">
+          Combined automatically: {plan.autoMerged.join(", ")}
+        </p>
+      )}
+      {plan.versions > 1 && (
+        <p className="text-xs text-muted-foreground">
+          Your {plan.versions} versions will become one, keeping all their descriptions.
+        </p>
+      )}
+      {op.error && <p className="text-danger">{op.error}</p>}
+
+      <div className="flex gap-2">
+        <Button
+          disabled={answered < count || op.busy}
+          onClick={() => {
+            op.start();
+            vscode.postMessage({ type: "finish-combine", answers });
+          }}
+        >
+          {op.busy ? "Combining…" : count === 0 ? "Combine" : "Finish"}
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={op.busy}
+          onClick={() => vscode.postMessage({ type: "cancel-combine" })}
+        >
+          Cancel
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function ConflictCard({
+  conflict,
+  theirs,
+  answer,
+  disabled,
+  onAnswer,
+}: {
+  conflict: Conflict;
+  theirs: string;
+  answer: Side | undefined;
+  disabled: boolean;
+  onAnswer: (side: Side) => void;
+}) {
+  let where: string;
+  let hint: string | null = null;
+  let mine: string;
+  let other: string;
+
+  switch (conflict.kind) {
+    case "cell":
+      where = `${conflict.row} · ${conflict.column}`;
+      hint = conflict.base === null ? null : `was ${show(conflict.base)}`;
+      mine = show(conflict.mine);
+      other = show(conflict.theirs);
+      break;
+    case "row": {
+      where = `Row ${conflict.row}`;
+      const describe = (row: string[] | null) =>
+        row === null
+          ? "Deleted"
+          : row
+              .map((value, i) => [conflict.header[i], value] as const)
+              .filter(([, value]) => value !== conflict.row)
+              .map(([column, value]) => `${column}: ${show(value)}`)
+              .join(" · ");
+      mine = describe(conflict.mine);
+      other = describe(conflict.theirs);
+      break;
+    }
+    case "file":
+      where = "Whole file";
+      mine = conflict.mine === "deleted" ? "Deleted" : "Your version";
+      other = conflict.theirs === "deleted" ? "Deleted" : `${theirs} version`;
+      break;
+  }
+
+  return (
+    <div className="flex flex-col gap-1.5 rounded-sm border border-border p-2">
+      <p className="text-xs text-muted-foreground break-all">
+        {conflict.file} · <span className="text-foreground">{where}</span>
+        {hint && <> · {hint}</>}
+      </p>
+      <div className="grid grid-cols-2 gap-1.5">
+        <Choice label="Yours" value={mine} selected={answer === "mine"} disabled={disabled} onClick={() => onAnswer("mine")} />
+        <Choice label={theirs} value={other} selected={answer === "theirs"} disabled={disabled} onClick={() => onAnswer("theirs")} />
+      </div>
+    </div>
+  );
+}
+
+function Choice({
+  label,
+  value,
+  selected,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  value: string;
+  selected: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "flex cursor-pointer flex-col items-start gap-0.5 rounded-sm border px-2 py-1.5 text-left disabled:opacity-50",
+        selected ? "border-ring bg-secondary" : "border-border hover:bg-secondary/60",
+      )}
+    >
+      <span className="text-xs text-muted-foreground">{selected ? `✓ ${label}` : label}</span>
+      <span className="font-medium break-all">{value}</span>
+    </button>
+  );
+}
+
+const show = (value: string) => (value === "" ? "(empty)" : value);
 
 const MAX_FILES_SHOWN = 8;
 

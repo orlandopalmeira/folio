@@ -3,7 +3,7 @@
  * A playground for trying Folio without touching a real repository or GitHub.
  *
  *   pnpm demo setup                 Create the playground (a fake GitHub + your copy)
- *   pnpm demo colleague             A colleague publishes a change to limits.json
+ *   pnpm demo colleague             A colleague changes the USD fee (no clash for Folio)
  *   pnpm demo colleague --conflict  A colleague publishes a change to the EUR fee
  *   pnpm demo reset                 Delete the playground
  *
@@ -65,7 +65,7 @@ Open this folder in the "Run Folio extension" window (F5):
 Try:
   1. Create a draft, change the EUR fee in fees.csv, save a version.
   2. pnpm demo colleague --conflict   (Rita changes EUR too)
-     or pnpm demo colleague           (Rita changes limits.json: no clash)
+     or pnpm demo colleague           (Rita changes USD: Folio combines both)
   3. In Folio: "Get latest changes".`);
 }
 
@@ -83,14 +83,12 @@ function colleaguePublishes(conflict) {
     writeFileSync(file, readFileSync(file, "utf8").replace(/^EUR,.*$/m, `EUR,${value}`));
     summary = `the EUR fee is now ${value}`;
   } else {
-    // A different file: git combines it with your changes without asking.
-    // (A different row of fees.csv isn't enough yet: git compares lines, and
-    // changes to neighbouring rows clash until Folio's CSV merge lands.)
-    const file = join(colleague, "limits.json");
-    const limits = JSON.parse(readFileSync(file, "utf8"));
-    limits.daily.USD = Math.round(10000 + Math.random() * 5000);
-    writeFileSync(file, `${JSON.stringify(limits, null, 2)}\n`);
-    summary = `the daily USD limit is now ${limits.daily.USD}`;
+    // The next row: git sees neighbouring lines and calls it a conflict;
+    // Folio compares rows and combines both changes.
+    const value = (1 + Math.random() * 2).toFixed(2);
+    const file = join(colleague, "fees.csv");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^USD,.*$/m, `USD,${value}`));
+    summary = `the USD fee is now ${value}`;
   }
   git(colleague, "commit", "--quiet", "-am", `Rita: ${summary} (${stamp})`);
   git(colleague, "push", "--quiet", "origin", "main");

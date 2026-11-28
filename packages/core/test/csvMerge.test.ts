@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import { detectKeyColumn, mergeCsv, parseCsv } from "../src/index.js";
+
+const BASE = "currency,fee,limit\nEUR,1.5,100\nUSD,1.2,200\nGBP,1.3,300\n";
+
+function merged(base: string, mine: string, theirs: string, resolutions = {}): string {
+  const result = mergeCsv(base, mine, theirs, { resolutions });
+  if (result.kind !== "merged") throw new Error(`expected merged, got ${JSON.stringify(result)}`);
+  return result.text;
+}
+
+describe("parseCsv", () => {
+  it("handles quotes, escaped quotes, delimiters and line breaks inside fields", () => {
+    const table = parseCsv('name,note\n"Smith, J","said ""hi""\nthen left"\n');
+    expect(table.rows.map((r) => r.fields)).toEqual([["Smith, J", 'said "hi"\nthen left']]);
+    expect(table.rows[0]!.raw).toBe('"Smith, J","said ""hi""\nthen left"');
+  });
+
+  it("detects semicolons, CRLF and a missing final line ending", () => {
+    const table = parseCsv("a;b\r\n1;2");
+    expect(table).toMatchObject({ delimiter: ";", eol: "\r\n", trailingEol: false });
+    expect(table.rows.map((r) => r.fields)).toEqual([["1", "2"]]);
+  });
+
+  it("ignores a byte order mark in the header", () => {
+    expect(parseCsv("﻿id,x\n1,a\n").header.fields).toEqual(["id", "x"]);
+  });
+});
+
+describe("detectKeyColumn", () => {
+  it("prefers an id-like column, else the first unique one", () => {
+    const t = parseCsv("country,id,fee\nPT,1,2\nPT,2,3\n");
+    expect(detectKeyColumn(t.header.fields, [t])).toBe(1);
+    const u = parseCsv("country,fee\nPT,2\nES,2\n");
+    expect(detectKeyColumn(u.header.fields, [u])).toBe(0);
+  });
+});
+
+describe("mergeCsv", () => {
+  it("combines changes to neighbouring rows (git says conflict)", () => {
+    const mine = BASE.replace("EUR,1.5", "EUR,1.6");
+    const theirs = BASE.replace("USD,1.2", "USD,1.9");
+    expect(merged(BASE, mine, theirs)).toBe("currency,fee,limit\nEUR,1.6,100\nUSD,1.9,200\nGBP,1.3,300\n");
+  });
+
+  it("combines changes to different cells of the same row", () => {
+    const mine = BASE.replace("EUR,1.5,100", "EUR,1.6,100");
+    const theirs = BASE.replace("EUR,1.5,100", "EUR,1.5,150");
+    expect(merged(BASE, mine, theirs)).toContain("\nEUR,1.6,150\n");
+  });
+
+  it("reports the same cell changed to different values, and applies the choice", () => {
+    const mine = BASE.replace("EUR,1.5", "EUR,1.6");
+    const theirs = BASE.replace("EUR,1.5", "EUR,2.0");
+
+    const result = mergeCsv(BASE, mine, theirs);
+    expect(result).toMatchObject({
+      kind: "conflicts",
+      keyColumn: "currency",
+      conflicts: [{ kind: "cell", row: "EUR", column: "fee", base: "1.5", mine: "1.6", theirs: "2.0" }],
+    });
+    if (result.kind !== "conflicts") return;
+    const id = result.conflicts[0]!.id;
+    expect(merged(BASE, mine, theirs, { [id]: "mine" })).toContain("\nEUR,1.6,100\n");
+    expect(merged(BASE, mine, theirs, { [id]: "theirs" })).toContain("\nEUR,2.0,100\n");
+  });
+
+  it("is not a conflict when both made the same change", () => {
+    const both = BASE.replace("EUR,1.5", "EUR,1.6");
+    expect(merged(BASE, both, both)).toBe(both);
+  });
+
+  it("keeps rows added on both sides, each where it was added", () => {
+    const mine = BASE.replace("USD,1.2,200\n", "USD,1.2,200\nBRL,2.5,50\n");
+    const theirs = `${BASE}CHF,1.1,80\n`;
+    expect(merged(BASE, mine, theirs)).toBe(
+      "currency,fee,limit\nEUR,1.5,100\nUSD,1.2,200\nBRL,2.5,50\nGBP,1.3,300\nCHF,1.1,80\n",
+    );
+  });
+
+  it("deletes a row deleted on one side and untouched on the other", () => {
+    const mine = BASE.replace("USD,1.2,200\n", "");
+    const theirs = BASE.replace("GBP,1.3", "GBP,1.4");
+    expect(merged(BASE, mine, theirs)).toBe("currency,fee,limit\nEUR,1.5,100\nGBP,1.4,300\n");
+  });
+
+  it("asks when one side deleted a row the other changed", () => {
+    const mine = BASE.replace("USD,1.2,200\n", "");
+    const theirs = BASE.replace("USD,1.2", "USD,1.9");
+
+    const result = mergeCsv(BASE, mine, theirs);
+    expect(result).toMatchObject({
+      kind: "conflicts",
+      conflicts: [{ kind: "row", row: "USD", mine: null, theirs: ["USD", "1.9", "200"] }],
+    });
+    if (result.kind !== "conflicts") return;
+    const id = result.conflicts[0]!.id;
+    expect(merged(BASE, mine, theirs, { [id]: "mine" })).not.toContain("USD");
+    expect(merged(BASE, mine, theirs, { [id]: "theirs" })).toContain("\nUSD,1.9,200\n");
+  });
+
+  it("keeps the exact text of untouched rows and the file's line endings", () => {
+    const base = 'id;name;fee\r\n1;"Euro";1,5\r\n2;"Dollar";1,2\r\n';
+    const mine = base.replace('1;"Euro";1,5', '1;"Euro";1,6');
+    const theirs = base.replace('2;"Dollar";1,2', '2;"Dollar";1,9');
+    expect(merged(base, mine, theirs)).toBe('id;name;fee\r\n1;"Euro";1,6\r\n2;"Dollar";1,9\r\n');
+  });
+
+  it("quotes a combined cell only when it has to", () => {
+    const base = "id,name,fee\n1,Euro,1.5\n";
+    const mine = 'id,name,fee\n1,"Euro, EU",1.5\n';
+    const theirs = "id,name,fee\n1,Euro,1.6\n";
+    expect(merged(base, mine, theirs)).toBe('id,name,fee\n1,"Euro, EU",1.6\n');
+  });
+
+  it("gives up (for a file-level choice) when the columns changed", () => {
+    const theirs = BASE.replace("currency,fee,limit", "currency,fee,limit,notes");
+    expect(mergeCsv(BASE, BASE, theirs).kind).toBe("unsupported");
+  });
+
+  it("gives up when no column identifies each row", () => {
+    const base = "country,fee\nPT,1\nPT,1\n";
+    const mine = "country,fee\nPT,3\nPT,1\n";
+    const theirs = "country,fee\nPT,1\nPT,4\n";
+    expect(mergeCsv(base, mine, theirs).kind).toBe("unsupported");
+  });
+});

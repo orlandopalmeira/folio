@@ -1,6 +1,7 @@
 import type { GitRunner } from "../git/GitRunner.js";
 import { Repository } from "../git/Repository.js";
 import { SafetyPoints, type SafetyPoint } from "../safety/SafetyPoints.js";
+import { Combine, type CombinePlan } from "./Combine.js";
 
 export interface SyncStatus {
   /** The published branch this draft is compared to, e.g. "main". */
@@ -15,10 +16,11 @@ export type SyncResult =
   | { kind: "up-to-date" }
   | { kind: "synced"; safetyPoint: SafetyPoint | null }
   /**
-   * Both sides changed the same lines. Nothing was changed: the draft is
-   * exactly as before, and a safety point was taken anyway.
+   * Git found clashing lines. Nothing was changed: the draft is exactly as
+   * before. `plan` says what Folio can combine by itself and which choices
+   * are left to the user; pass it to `Combine.finish` with the answers.
    */
-  | { kind: "conflict"; files: string[]; safetyPoint: SafetyPoint };
+  | { kind: "conflict"; files: string[]; safetyPoint: SafetyPoint; plan: CombinePlan };
 
 export type SyncErrorCode =
   | "offline"
@@ -122,7 +124,8 @@ export class Sync {
       await this.safety.restore(safetyPoint).catch(() => undefined);
     }
     const files = conflicted.stdout.split("\0").filter((file) => file.length > 0);
-    return { kind: "conflict", files, safetyPoint };
+    const plan = await new Combine(this.git, this.safety).plan(upstream, status.published);
+    return { kind: "conflict", files, safetyPoint, plan };
   }
 
   /**

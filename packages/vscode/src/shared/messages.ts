@@ -1,3 +1,5 @@
+import type { CombinePlan, Side } from "@folio/core";
+
 /**
  * The contract between the extension host and the webview.
  * Both sides import these types, so a mismatch is a compile error.
@@ -25,10 +27,12 @@ export type FolioState =
     }
   | { kind: "error"; message: string };
 
-export type Operation = "create-draft" | "save-version" | "sync";
+export type Operation = "create-draft" | "save-version" | "sync" | "combine";
 
 export type HostToWebview =
   | { type: "state"; state: FolioState }
+  /** Choices waiting for the user after a sync with clashes; null when none. */
+  | { type: "combine-plan"; plan: CombinePlan | null }
   /** Sent once an operation the webview asked for has finished. */
   | { type: "operation-result"; operation: Operation; ok: true; notice?: string }
   | {
@@ -46,4 +50,7 @@ export type WebviewToHost =
   | { type: "create-draft"; title: string }
   | { type: "save-version"; message: string }
   | { type: "sync" }
+  /** Answers by conflict id. */
+  | { type: "finish-combine"; answers: Record<string, Side> }
+  | { type: "cancel-combine" }
   | { type: "open-file"; path: string };

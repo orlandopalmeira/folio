@@ -1,6 +1,16 @@
 import { basename } from "node:path";
 import * as vscode from "vscode";
-import { DraftError, Drafts, GitCommandError, Repository, Sync, SyncError } from "@folio/core";
+import {
+  Combine,
+  CombineError,
+  DraftError,
+  Drafts,
+  GitCommandError,
+  Repository,
+  Sync,
+  SyncError,
+  type CombinePlan,
+} from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
 import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
 
@@ -9,6 +19,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   private view: vscode.WebviewView | undefined;
   private offline = false;
+  /** Choices waiting for the user after a sync with clashes. */
+  private plan: CombinePlan | null = null;
   private lastFetch = 0;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
@@ -35,6 +47,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     switch (message.type) {
       case "ready":
         await this.refresh();
+        this.post({ type: "combine-plan", plan: this.plan });
         return this.fetch(60_000);
       case "refresh":
         await this.refresh();
@@ -49,6 +62,21 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         });
       case "sync":
         return this.sync();
+      case "cancel-combine":
+        return this.setPlan(null);
+      case "finish-combine": {
+        const plan = this.plan;
+        if (!plan) return;
+        return this.run("combine", async (git) => {
+          try {
+            await new Combine(git).finish(plan, message.answers);
+            this.setPlan(null);
+          } catch (error) {
+            if (error instanceof CombineError && error.code === "changed-meanwhile") this.setPlan(null);
+            throw error;
+          }
+        }, "Done. Your draft now has your changes and the published ones.");
+      }
       case "open-file": {
         const folder = vscode.workspace.workspaceFolders?.[0];
         if (!folder) return;
@@ -80,14 +108,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       this.offline = false;
       this.lastFetch = Date.now();
       if (result.kind === "conflict") {
-        this.post({
-          type: "operation-result",
-          operation: "sync",
-          ok: false,
-          error:
-            "You and someone else changed the same lines, so Folio left your draft exactly as it was. Combining both changes is coming soon.",
-          files: result.files,
-        });
+        // Nothing changed yet: the user answers the plan's questions first.
+        this.setPlan(result.plan);
+        this.post({ type: "operation-result", operation: "sync", ok: true });
       } else {
         const notice = result.kind === "up-to-date" ? "Already up to date." : "Synced with the published version.";
         this.post({ type: "operation-result", operation: "sync", ok: true, notice });
@@ -99,13 +122,22 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     await this.refresh();
   }
 
+  private setPlan(plan: CombinePlan | null): void {
+    this.plan = plan;
+    this.post({ type: "combine-plan", plan });
+  }
+
   /** Runs an operation, reports how it went to the webview, then refreshes. */
-  private async run(operation: Operation, action: (git: NodeGitRunner) => Promise<void>) {
+  private async run(
+    operation: Operation,
+    action: (git: NodeGitRunner) => Promise<void>,
+    notice?: string,
+  ) {
     const folder = vscode.workspace.workspaceFolders?.[0];
     try {
       if (!folder) throw new Error("Open the folder of a project first.");
       await action(new NodeGitRunner(folder.uri.fsPath));
-      this.post({ type: "operation-result", operation, ok: true });
+      this.post({ type: "operation-result", operation, ok: true, ...(notice ? { notice } : {}) });
     } catch (error) {
       this.post({ type: "operation-result", operation, ok: false, error: describeError(error) });
     }
@@ -152,7 +184,9 @@ function branchPrefix(): string {
 
 /** Turns a failure into a sentence a non-engineer can act on. */
 function describeError(error: unknown): string {
-  if (error instanceof DraftError || error instanceof SyncError) return error.message;
+  if (error instanceof DraftError || error instanceof SyncError || error instanceof CombineError) {
+    return error.message;
+  }
   if (error instanceof GitCommandError) {
     if (/Please tell me who you are|empty ident/.test(error.result.stderr)) {
       return "Git doesn't know your name and email yet, so it can't sign your versions. Ask a colleague to help you set them up once.";

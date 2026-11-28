@@ -15,3 +15,7 @@ export { Drafts, DraftError } from "./drafts/Drafts.js";
 export type { DraftErrorCode, CreateDraftOptions, CreatedDraft } from "./drafts/Drafts.js";
 export { Sync, SyncError } from "./drafts/Sync.js";
 export type { SyncStatus, SyncResult, SyncErrorCode } from "./drafts/Sync.js";
+export { mergeCsv, parseCsv, detectKeyColumn, detectDelimiter } from "./merge/csv.js";
+export type { CsvConflict, CsvMergeResult, CsvTable, CsvRecord, Side } from "./merge/csv.js";
+export { Combine, CombineError } from "./drafts/Combine.js";
+export type { CombinePlan, Conflict, FileConflict, CombineErrorCode } from "./drafts/Combine.js";
