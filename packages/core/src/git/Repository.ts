@@ -1,0 +1,74 @@
+import type { GitRunner } from "./GitRunner.js";
+
+export interface RepositoryStatus {
+  /** Current branch name, or null when HEAD is detached. */
+  branch: string | null;
+  /** Files with changes that have not been saved as a version yet. */
+  changedFiles: string[];
+  /** True while git is in the middle of a rebase or merge. */
+  operationInProgress: boolean;
+}
+
+/**
+ * Read-only and low-level operations on a single local clone.
+ * Higher-level workflows (drafts, sync, publish) are built on top of this.
+ */
+export class Repository {
+  constructor(private readonly git: GitRunner) {}
+
+  async status(): Promise<RepositoryStatus> {
+    const [branch, changedFiles, operationInProgress] = await Promise.all([
+      this.currentBranch(),
+      this.changedFiles(),
+      this.isOperationInProgress(),
+    ]);
+    return { branch, changedFiles, operationInProgress };
+  }
+
+  async currentBranch(): Promise<string | null> {
+    const result = await this.git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      allowFailure: true,
+    });
+    return result.exitCode === 0 ? result.stdout.trim() : null;
+  }
+
+  async changedFiles(): Promise<string[]> {
+    const result = await this.git.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    return parsePorcelainZ(result.stdout);
+  }
+
+  async isOperationInProgress(): Promise<boolean> {
+    for (const ref of ["REBASE_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
+      const result = await this.git.run(["rev-parse", "--quiet", "--verify", ref], {
+        allowFailure: true,
+      });
+      if (result.exitCode === 0) return true;
+    }
+    return false;
+  }
+
+  /** The remote's default branch (e.g. "main"), as known locally. */
+  async defaultBranch(remote = "origin"): Promise<string | null> {
+    const result = await this.git.run(
+      ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`],
+      { allowFailure: true },
+    );
+    if (result.exitCode !== 0) return null;
+    const ref = result.stdout.trim();
+    return ref.startsWith(`${remote}/`) ? ref.slice(remote.length + 1) : ref;
+  }
+}
+
+/** Parses `git status --porcelain=v1 -z` into a list of paths. */
+export function parsePorcelainZ(output: string): string[] {
+  const entries = output.split("\0").filter((entry) => entry.length > 0);
+  const files: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const status = entry.slice(0, 2);
+    files.push(entry.slice(3));
+    // Renames and copies are followed by the original path, which we skip.
+    if (status.includes("R") || status.includes("C")) i++;
+  }
+  return files;
+}

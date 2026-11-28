@@ -1,0 +1,106 @@
+{
+  "name": "folio",
+  "displayName": "Folio",
+  "description": "Git without the scary parts: drafts, safe syncing and painless conflicts for people who just edit data files.",
+  "version": "0.0.1",
+  "preview": true,
+  "publisher": "orlandopalmeira",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orlandopalmeira/folio.git"
+  },
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "git",
+    "github",
+    "non-technical",
+    "merge",
+    "conflicts",
+    "csv",
+    "json"
+  ],
+  "main": "./dist/extension.cjs",
+  "files": [
+    "dist/extension.cjs",
+    "dist/webview/index.js",
+    "dist/webview/index.css",
+    "media/**"
+  ],
+  "extensionDependencies": [
+    "vscode.git"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "folio",
+          "title": "Folio",
+          "icon": "media/folio.svg"
+        }
+      ]
+    },
+    "views": {
+      "folio": [
+        {
+          "type": "webview",
+          "id": "folio.home",
+          "name": "Drafts"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "folio.refresh",
+        "title": "Refresh",
+        "category": "Folio",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "folio.refresh",
+          "when": "view == folio.home",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "pnpm build:extension && pnpm build:webview",
+    "build:extension": "esbuild src/extension/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --sourcemap --outfile=dist/extension.cjs",
+    "build:webview": "vite build",
+    "watch:extension": "pnpm build:extension --watch",
+    "watch:webview": "vite build --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "echo \"(no extension tests yet)\"",
+    "package": "vsce package --no-dependencies",
+    "publish": "vsce publish --no-dependencies"
+  },
+  "devDependencies": {
+    "@folio/core": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "~1.100.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "@vscode/vsce": "^4.1.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
