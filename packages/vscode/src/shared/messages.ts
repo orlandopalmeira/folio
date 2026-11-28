@@ -18,20 +18,32 @@ export type FolioState =
       operationInProgress: boolean;
       /** Prefix new drafts get, from the user's settings (e.g. "feature/"). */
       branchPrefix: string;
+      /** Comparison with the published version, as of the last fetch. */
+      sync: { published: string; ahead: number; behind: number } | null;
+      /** True when the last attempt to reach GitHub failed. */
+      offline: boolean;
     }
   | { kind: "error"; message: string };
 
-export type Operation = "create-draft" | "save-version";
+export type Operation = "create-draft" | "save-version" | "sync";
 
 export type HostToWebview =
   | { type: "state"; state: FolioState }
   /** Sent once an operation the webview asked for has finished. */
-  | { type: "operation-result"; operation: Operation; ok: true }
-  | { type: "operation-result"; operation: Operation; ok: false; error: string };
+  | { type: "operation-result"; operation: Operation; ok: true; notice?: string }
+  | {
+      type: "operation-result";
+      operation: Operation;
+      ok: false;
+      error: string;
+      /** Files involved, e.g. the ones that clashed during a sync. */
+      files?: string[];
+    };
 
 export type WebviewToHost =
   | { type: "ready" }
   | { type: "refresh" }
   | { type: "create-draft"; title: string }
   | { type: "save-version"; message: string }
+  | { type: "sync" }
   | { type: "open-file"; path: string };

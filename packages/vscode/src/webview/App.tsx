@@ -60,9 +60,9 @@ function ReadyView({ state, result }: { state: ReadyState; result: OperationResu
 
   return (
     <>
-      <header className="flex items-baseline justify-between">
-        <h1 className="text-sm font-semibold">{state.repositoryName}</h1>
-        <span className="text-xs text-success">● Up to date</span>
+      <header className="flex items-baseline justify-between gap-2">
+        <h1 className="text-sm font-semibold break-all">{state.repositoryName}</h1>
+        <SyncBadge state={state} />
       </header>
 
       {state.operationInProgress && (
@@ -100,6 +100,8 @@ function ReadyView({ state, result }: { state: ReadyState; result: OperationResu
         {changed > 0 && <ChangedFiles files={state.changedFiles} />}
       </Card>
 
+      <SyncAction state={state} result={result} onPublished={onPublished} />
+
       {onPublished ? (
         <NewDraft state={state} result={result} primary />
       ) : (
@@ -109,6 +111,87 @@ function ReadyView({ state, result }: { state: ReadyState; result: OperationResu
         </>
       )}
     </>
+  );
+}
+
+function SyncBadge({ state }: { state: ReadyState }) {
+  if (state.offline) {
+    return (
+      <span className="text-xs text-muted-foreground shrink-0" title="Couldn't reach GitHub">
+        ○ Offline
+      </span>
+    );
+  }
+  if (!state.sync) return null;
+  const { behind } = state.sync;
+  if (behind === 0) return <span className="text-xs text-success shrink-0">● Up to date</span>;
+  return (
+    <span className="text-xs text-warning shrink-0">
+      ● {behind === 1 ? "1 new published version" : `${behind} new published versions`}
+    </span>
+  );
+}
+
+/** Brings in what others published. Only shown when there is something new. */
+function SyncAction({
+  state,
+  result,
+  onPublished,
+}: {
+  state: ReadyState;
+  result: OperationResult | null;
+  onPublished: boolean;
+}) {
+  const [notice, setNotice] = useState<string | null>(null);
+  const [files, setFiles] = useState<string[]>([]);
+  const op = useOperation("sync", result, () => undefined);
+  const handled = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!result || result.operation !== "sync" || handled.current === result.id) return;
+    handled.current = result.id;
+    setNotice(result.ok ? (result.notice ?? null) : null);
+    setFiles(result.ok ? [] : (result.files ?? []));
+  }, [result]);
+
+  const behind = state.sync?.behind ?? 0;
+  const unsaved = state.changedFiles.length > 0;
+  const blocked = !onPublished && unsaved;
+
+  if (behind === 0 && !op.error && !notice) return null;
+
+  return (
+    <Card>
+      {behind > 0 && (
+        <>
+          <p>
+            {onPublished
+              ? "Others published changes since you last looked."
+              : "Others published changes. Bring them into your draft to stay up to date."}
+          </p>
+          <Button
+            width="full"
+            variant="secondary"
+            disabled={op.busy || blocked}
+            onClick={() => {
+              setNotice(null);
+              setFiles([]);
+              op.start();
+              vscode.postMessage({ type: "sync" });
+            }}
+          >
+            {op.busy ? "Syncing…" : "Get latest changes"}
+          </Button>
+          {blocked && (
+            <p className="text-xs text-muted-foreground">Save your changes as a version first.</p>
+          )}
+        </>
+      )}
+      {notice && <p className="text-success">{notice}</p>}
+      {/* A clash isn't a failure: nothing was touched, so no alarming red. */}
+      {op.error && <p className={files.length > 0 ? "text-warning" : "text-danger"}>{op.error}</p>}
+      {files.length > 0 && <ChangedFiles files={files} />}
+    </Card>
   );
 }
 

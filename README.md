@@ -12,8 +12,8 @@ turns Git into something that feels like a shared drive with drafts:
 | pull request + merge | **Create PR** → **Publish** |
 | reflog / backups | **Version history** → **Restore** |
 
-> Status: early preview. You can create drafts and save versions; syncing and
-> pull requests are being built now. See the [roadmap](#roadmap).
+> Status: early preview. You can create drafts, save versions and sync with the
+> published version; pull requests are being built now. See the [roadmap](#roadmap).
 
 ## Principles
 
@@ -34,7 +34,7 @@ turns Git into something that feels like a shared drive with drafts:
 - [ ] Safety points taken automatically before every operation (as each operation lands)
 - [x] New draft (branch name generated from the title, with your team's prefix)
 - [x] Save version (with a required message)
-- [ ] Safe sync with `main` (rebase that never leaves you stuck)
+- [x] Safe sync with `main` (rebase that never leaves you stuck; checks GitHub every 5 minutes)
 - [ ] Create PR (optional reviewers, suggestion to combine versions)
 
 **Next**
@@ -70,6 +70,18 @@ pnpm test
 
 To try the extension, open this folder in VS Code and press **F5** ("Run Folio
 extension"). A new VS Code window opens with Folio in the activity bar.
+
+### Playground
+
+To try Folio without a real repository, create a fake GitHub with your copy and a
+colleague's:
+
+```bash
+pnpm demo setup                 # prints the folder to open in the F5 window
+pnpm demo colleague             # a colleague publishes a change that doesn't clash
+pnpm demo colleague --conflict  # a colleague changes the same EUR fee you did
+pnpm demo reset
+```
 
 ## License
 

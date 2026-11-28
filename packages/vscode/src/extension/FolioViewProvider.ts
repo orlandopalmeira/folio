@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import * as vscode from "vscode";
-import { DraftError, Drafts, GitCommandError, Repository } from "@folio/core";
+import { DraftError, Drafts, GitCommandError, Repository, Sync, SyncError } from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
 import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
 
@@ -8,6 +8,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "folio.home";
 
   private view: vscode.WebviewView | undefined;
+  private offline = false;
+  private lastFetch = 0;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
@@ -26,14 +28,17 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
-    this.post({ type: "state", state: await readState() });
+    this.post({ type: "state", state: await readState(this.offline) });
   }
 
   private async handle(message: WebviewToHost): Promise<void> {
     switch (message.type) {
       case "ready":
+        await this.refresh();
+        return this.fetch(60_000);
       case "refresh":
-        return this.refresh();
+        await this.refresh();
+        return this.fetch();
       case "create-draft":
         return this.run("create-draft", async (git) => {
           await new Drafts(git).create(message.title, { prefix: branchPrefix() });
@@ -42,6 +47,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         return this.run("save-version", async (git) => {
           await new Drafts(git).saveVersion(message.message);
         });
+      case "sync":
+        return this.sync();
       case "open-file": {
         const folder = vscode.workspace.workspaceFolders?.[0];
         if (!folder) return;
@@ -51,6 +58,45 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         return;
       }
     }
+  }
+
+  /**
+   * Downloads what others published, at most every `minInterval` ms, so the
+   * panel can say whether the draft is up to date. Never changes any file.
+   */
+  async fetch(minInterval = 0): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || Date.now() - this.lastFetch < minInterval) return;
+    this.lastFetch = Date.now();
+    this.offline = !(await new Sync(new NodeGitRunner(folder.uri.fsPath)).fetch());
+    await this.refresh();
+  }
+
+  private async sync(): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) return;
+    try {
+      const result = await new Sync(new NodeGitRunner(folder.uri.fsPath)).sync();
+      this.offline = false;
+      this.lastFetch = Date.now();
+      if (result.kind === "conflict") {
+        this.post({
+          type: "operation-result",
+          operation: "sync",
+          ok: false,
+          error:
+            "You and someone else changed the same lines, so Folio left your draft exactly as it was. Combining both changes is coming soon.",
+          files: result.files,
+        });
+      } else {
+        const notice = result.kind === "up-to-date" ? "Already up to date." : "Synced with the published version.";
+        this.post({ type: "operation-result", operation: "sync", ok: true, notice });
+      }
+    } catch (error) {
+      if (error instanceof SyncError && error.code === "offline") this.offline = true;
+      this.post({ type: "operation-result", operation: "sync", ok: false, error: describeError(error) });
+    }
+    await this.refresh();
   }
 
   /** Runs an operation, reports how it went to the webview, then refreshes. */
@@ -71,7 +117,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-async function readState(): Promise<FolioState> {
+async function readState(offline: boolean): Promise<FolioState> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return { kind: "no-folder" };
 
@@ -81,12 +127,18 @@ async function readState(): Promise<FolioState> {
 
   try {
     const repo = new Repository(git);
-    const [status, defaultBranch] = await Promise.all([repo.status(), repo.defaultBranch()]);
+    const [status, defaultBranch, sync] = await Promise.all([
+      repo.status(),
+      repo.defaultBranch(),
+      new Sync(git).status(),
+    ]);
     return {
       kind: "ready",
       repositoryName: basename(folder.uri.fsPath),
       defaultBranch,
       branchPrefix: branchPrefix(),
+      sync,
+      offline,
       ...status,
     };
   } catch (error) {
@@ -100,7 +152,7 @@ function branchPrefix(): string {
 
 /** Turns a failure into a sentence a non-engineer can act on. */
 function describeError(error: unknown): string {
-  if (error instanceof DraftError) return error.message;
+  if (error instanceof DraftError || error instanceof SyncError) return error.message;
   if (error instanceof GitCommandError) {
     if (/Please tell me who you are|empty ident/.test(error.result.stderr)) {
       return "Git doesn't know your name and email yet, so it can't sign your versions. Ask a colleague to help you set them up once.";
