@@ -20,13 +20,16 @@ export class NodeGitRunner implements GitRunner {
           GIT_PAGER: "cat",
           LC_ALL: "C",
         },
-        stdio: ["pipe", "pipe", "pipe"],
+        // Only open stdin when there is something to send; otherwise git gets
+        // no stdin at all and can never block waiting for it.
+        stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
 
       let stdout = "";
       let stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
-      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+      // stdout and stderr are always piped (see stdio above), so they exist.
+      child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+      child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
       child.on("error", reject);
       child.on("close", (code) => {
         const result: GitResult = { stdout, stderr, exitCode: code ?? -1 };
@@ -37,7 +40,14 @@ export class NodeGitRunner implements GitRunner {
         }
       });
 
-      child.stdin.end(options.input ?? "");
+      if (child.stdin) {
+        // git may exit before reading all of its input (EPIPE). That is not a
+        // failure of the command itself: its exit code decides the outcome.
+        child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EPIPE") reject(error);
+        });
+        child.stdin.end(options.input);
+      }
     });
   }
 }
