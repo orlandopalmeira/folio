@@ -91,6 +91,13 @@ function StateView({ state, ...props }: ViewProps & { state: FolioState }) {
 function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { state: ReadyState }) {
   const onPublished = state.branch !== null && state.branch === state.defaultBranch;
   const changed = state.changedFiles.length;
+  // Their forms close when they finish, so their news is shown here.
+  const notice = useNotice(result, ["create-draft", "abort"]);
+  const noticeLine = notice && (
+    <p role="status" className="text-success">
+      {notice}
+    </p>
+  );
 
   // Until the interrupted update is undone, every other action would be refused.
   if (state.operationInProgress) {
@@ -100,6 +107,7 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
           <h1 className="text-sm font-semibold break-all">{state.repositoryName}</h1>
         </header>
         <InterruptedUpdate result={result} />
+        {noticeLine}
       </>
     );
   }
@@ -110,6 +118,7 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
         <h1 className="text-sm font-semibold break-all">{state.repositoryName}</h1>
         <SyncBadge state={state} />
       </header>
+      {noticeLine}
 
 
 
@@ -205,6 +214,16 @@ function SyncBadge({ state }: { state: ReadyState }) {
       >
         Sign in to GitHub
       </button>
+    );
+  }
+  if (state.noAccess) {
+    return (
+      <span
+        className="text-xs text-warning shrink-0"
+        title="Your GitHub account can't open this repository. Ask its owners for access, or sign in to VS Code with the account that has it."
+      >
+        ● No access on GitHub
+      </span>
     );
   }
   if (state.offline) {
@@ -515,7 +534,17 @@ function PullRequestSection({
   }, [result]);
 
   const { draft, pullRequest: pr } = state;
-  if (!draft || !state.githubRepo) return null;
+  if (!draft) return null;
+  if (!state.githubRepo) {
+    return (
+      <Card>
+        <p className="text-muted-foreground">
+          This folder isn't linked to a repository on github.com, so Folio can't send this draft for review.
+          Your versions are kept on this computer.
+        </p>
+      </Card>
+    );
+  }
   if (form) return <CreatePullRequestForm form={form} result={result} close={closeForm} />;
 
   const unsaved = state.changedFiles.length > 0;
@@ -782,6 +811,18 @@ function ChangedFiles({ files, deleted = [] }: { files: string[]; deleted?: stri
  * Tracks one operation from click to result: busy while waiting, the error if
  * it failed, and `onDone` once it succeeded.
  */
+/** The latest success message of `operations`, until another operation finishes. */
+function useNotice(result: OperationResult | null, operations: Operation[]): string | null {
+  const [notice, setNotice] = useState<string | null>(null);
+  const handled = useRef<number | null>(null);
+  useEffect(() => {
+    if (!result || handled.current === result.id) return;
+    handled.current = result.id;
+    setNotice(result.ok && operations.includes(result.operation) ? (result.notice ?? null) : null);
+  }, [result, operations]);
+  return notice;
+}
+
 function useOperation(operation: Operation, result: OperationResult | null, onDone: () => void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
