@@ -8,6 +8,8 @@ describe("parseGitHubRemote", () => {
     ["https://ana@github.com/example-org/fees.git", "example-org", "fees"],
     ["git@github.com:example-org/fees.git", "example-org", "fees"],
     ["ssh://git@github.com/example-org/fees.data.git", "example-org", "fees.data"],
+    ["ssh://git@ssh.github.com:443/example-org/fees.git", "example-org", "fees"],
+    ["ssh://git@github.com:22/example-org/fees.git", "example-org", "fees"],
   ])("reads %s", (url, owner, repo) => {
     expect(parseGitHubRemote(url)).toEqual({ owner, repo });
   });
@@ -133,5 +135,36 @@ describe("GitHub", () => {
     await expect(
       github.createPullRequest(repo, { title: "x", body: "", head: "a", base: "main" }),
     ).rejects.toMatchObject({ status: 422, message: "Validation Failed" });
+  });
+
+  it("says when GitHub refused a reviewer, instead of pretending they were asked", async () => {
+    const github = new GitHub(
+      "token",
+      fakeFetch(
+        {
+          "POST /repos/example-org/fees/pulls": pull,
+          "POST /repos/example-org/fees/pulls/7/requested_reviewers": new GitHubError(422, "Reviews may only be requested from collaborators"),
+          "GET /repos/example-org/fees/pulls/7/reviews": [],
+        },
+        [],
+      ),
+    );
+    const pr = await github.createPullRequest(repo, { title: "x", body: "", head: "a", base: "main", reviewers: ["ghost"] });
+    expect(pr.number).toBe(7);
+    expect(pr.reviewerProblem).toContain("collaborators");
+  });
+
+  it("lists every page of possible reviewers", async () => {
+    const page = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ login: `user${from + i}` }));
+    let calls = 0;
+    const fetch: FetchLike = async (url) => {
+      calls++;
+      const n = Number(/[?&]page=(\d+)/.exec(url)?.[1]);
+      const body = n === 1 ? page(0, 100) : n === 2 ? page(100, 30) : [];
+      return { ok: true, status: 200, json: async () => body, text: async () => "" };
+    };
+    const people = await new GitHub("token", fetch).reviewers(repo);
+    expect(people).toHaveLength(130);
+    expect(calls).toBe(2);
   });
 });

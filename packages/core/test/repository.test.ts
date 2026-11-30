@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Repository } from "../src/index.js";
@@ -24,6 +24,8 @@ describe("Repository", () => {
     expect(await repo.status()).toEqual({
       branch: "main",
       changedFiles: [],
+      deletedFiles: [],
+      skippedFiles: [],
       operationInProgress: false,
     });
   });
@@ -82,5 +84,20 @@ describe("Repository", () => {
 
     expect(await repo.isOperationInProgress()).toBe(false);
     expect(await repo.status()).toMatchObject({ branch: "main", operationInProgress: false });
+  });
+
+  it("leaves lock files, system clutter and likely secrets out, and reports deleted files", async () => {
+    await writeFile(join(dir, "~$fees.xlsx"), "lock");
+    await writeFile(join(dir, ".DS_Store"), "x");
+    await writeFile(join(dir, ".env"), "API_KEY=secret");
+    await writeFile(join(dir, "rates.csv"), "a\n");
+    await rm(join(dir, "fees.csv"));
+
+    expect(await repo.status()).toMatchObject({
+      changedFiles: expect.arrayContaining(["fees.csv", "rates.csv"]),
+      deletedFiles: ["fees.csv"],
+      skippedFiles: expect.arrayContaining([".DS_Store", ".env", "~$fees.xlsx"]),
+    });
+    expect((await repo.changedFiles()).sort()).toEqual(["fees.csv", "rates.csv"]);
   });
 });

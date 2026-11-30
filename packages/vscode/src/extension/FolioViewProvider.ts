@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 import * as vscode from "vscode";
 import {
   Combine,
@@ -7,6 +8,7 @@ import {
   Drafts,
   GitCommandError,
   GitHubError,
+  MAX_TITLE_LENGTH,
   MINIMUM_GIT_VERSION,
   Publish,
   PublishError,
@@ -53,7 +55,12 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     view.webview.options = { enableScripts: true, localResourceRoots: [webviewRoot] };
     view.webview.html = renderHtml(view.webview, webviewRoot);
 
-    view.webview.onDidReceiveMessage((message: WebviewToHost) => void this.handle(message));
+    view.webview.onDidReceiveMessage((message: WebviewToHost) => {
+      // Nothing the webview sends may crash the extension host.
+      this.handle(message).catch((error: unknown) => {
+        void vscode.window.showErrorMessage(`Folio: ${describeError(error)}`);
+      });
+    });
     view.onDidChangeVisibility(() => {
       if (view.visible) void this.refresh();
     });
@@ -61,7 +68,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
-    const state = await readState(this.offline, this.needsSignIn);
+    const state = await readState(this.offline, this.needsSignIn, this.lastFetch || null);
     if (state.kind === "ready") {
       const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
       state.pullRequest = known;
@@ -101,9 +108,15 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       case "finish-combine": {
         const plan = this.plan;
         if (!plan) return;
+        // Only answers to this plan's questions, and only "mine" or "theirs".
+        const answers: Record<string, "mine" | "theirs"> = {};
+        for (const conflict of plan.conflicts) {
+          const side = message.answers[conflict.id];
+          if (side === "mine" || side === "theirs") answers[conflict.id] = side;
+        }
         return this.run("combine", async (git) => {
           try {
-            await new Combine(git).finish(plan, message.answers);
+            await new Combine(git).finish(plan, answers);
             this.setPlan(null);
           } catch (error) {
             if (error instanceof CombineError && error.code === "changed-meanwhile") this.setPlan(null);
@@ -129,6 +142,12 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         return this.run(
           "create-pr",
           async (git) => {
+            // Check everything GitHub would refuse before changing anything.
+            const title = message.title.trim();
+            if (title.length === 0) throw new Error("Give the pull request a title.");
+            if (title.length > MAX_TITLE_LENGTH) {
+              throw new Error(`The title is too long for GitHub (at most ${MAX_TITLE_LENGTH} characters). Put the details in the description.`);
+            }
             const remote = await this.github.remote(git);
             const client = await this.github.client(true);
             if (!remote || !client) throw new Error("Sign in to GitHub to create a pull request.");
@@ -137,14 +156,26 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
             await publish.send();
             const info = await publish.info();
             if (!info) throw new Error("Open a draft first.");
-            const pr = await client.github.createPullRequest(remote.repo, {
-              title: message.title.trim(),
-              body: message.body.trim(),
-              head: info.branch,
-              base: info.published,
-              reviewers: message.reviewers,
-            });
-            this.pullRequest = { branch: info.branch, pr };
+            try {
+              const pr = await client.github.createPullRequest(remote.repo, {
+                title,
+                body: message.body.trim(),
+                head: info.branch,
+                base: info.published,
+                reviewers: message.reviewers,
+              });
+              this.pullRequest = { branch: info.branch, pr };
+              if (pr.reviewerProblem) {
+                return `Pull request created, but GitHub didn't accept the reviewers you chose (${pr.reviewerProblem}). You can add them on GitHub.`;
+              }
+            } catch (error) {
+              // The draft already has an open pull request: show that one.
+              if (error instanceof GitHubError && error.status === 422 && /already exists/i.test(error.message)) {
+                await this.loadPullRequest(git, false);
+                return "This draft already had a pull request, which now has your latest versions.";
+              }
+              throw error;
+            }
           },
           "Pull request created. Your colleagues can now review it.",
         );
@@ -167,11 +198,18 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       case "open-file": {
         const root = await this.root().catch(() => null);
         if (!root) return;
-        await vscode.window.showTextDocument(vscode.Uri.joinPath(vscode.Uri.file(root), message.path), {
-          preview: true,
-        });
+        // Only files inside the repository, and only ones that exist.
+        const target = resolve(root, message.path);
+        const inside = relative(root, target);
+        if (inside.startsWith("..") || isAbsolute(inside) || !existsSync(target)) return;
+        await vscode.window.showTextDocument(vscode.Uri.file(target), { preview: true });
         return;
       }
+      case "run-command":
+        await vscode.commands.executeCommand(
+          message.command === "clone" ? "git.clone" : "workbench.action.files.openFolder",
+        );
+        return;
     }
   }
 
@@ -314,7 +352,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-async function readState(offline: boolean, needsSignIn: boolean): Promise<FolioState> {
+async function readState(offline: boolean, needsSignIn: boolean, lastChecked: number | null): Promise<FolioState> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return { kind: "no-folder" };
 
@@ -348,6 +386,7 @@ async function readState(offline: boolean, needsSignIn: boolean): Promise<FolioS
       githubRepo: remote ? `${remote.repo.owner}/${remote.repo.repo}` : null,
       pullRequest: null,
       head: head.stdout.trim() || null,
+      lastChecked,
       ...status,
     };
   } catch (error) {
@@ -411,7 +450,7 @@ function describeError(error: unknown): string {
     if (error.status === 403 || error.status === 404) {
       return "GitHub didn't let your account do this in this repository. Ask for access to it.";
     }
-    return `GitHub refused this: ${error.message}`;
+    return `GitHub didn't accept this: ${error.message.replace(/^Validation Failed:\s*/i, "")}`;
   }
   if (error instanceof GitCommandError) {
     if (/Please tell me who you are|empty ident/.test(error.result.stderr)) {
@@ -420,7 +459,8 @@ function describeError(error: unknown): string {
     if (/hook/i.test(error.result.stderr)) {
       return `A check configured in this repository stopped the save: ${error.result.stderr.trim()}`;
     }
-    return `Folio couldn't finish this. Nothing was lost. Details: ${error.result.stderr.trim() || error.message}`;
+    const detail = error.result.stderr.trim().split("\n").find((line) => line.trim()) ?? error.message;
+    return `Folio couldn't finish this. Nothing was lost; you can try again. (Details for whoever helps you: ${detail})`;
   }
   return error instanceof Error ? error.message : String(error);
 }

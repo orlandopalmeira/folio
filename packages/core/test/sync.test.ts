@@ -111,7 +111,7 @@ describe("Sync", () => {
       expect(result).toMatchObject({ kind: "conflict", files: ["fees.csv"] });
       expect(await head()).toBe(before);
       expect(await read("fees.csv")).toBe("currency,fee\nEUR,1.6\n");
-      expect(await repo.status()).toEqual({
+      expect(await repo.status()).toMatchObject({
         branch: "december-fees",
         changedFiles: [],
         operationInProgress: false,

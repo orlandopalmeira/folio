@@ -19,8 +19,9 @@ words about what changed.
 
 ![Saving a version of a draft](images/save-version.png)
 
-**2. Get the latest changes, without surprises.** When colleagues publish changes,
-Folio tells you and brings them into your draft. It compares CSV files row by row and
+**2. Get the latest changes, without surprises.** Folio checks GitHub every few
+minutes and tells you when colleagues published changes; one click brings them
+into your draft. It compares CSV files row by row and
 JSON files key by key, so your change to the EUR fee and a colleague's change to the
 USD fee simply combine. Only when you both changed the *same* value does Folio ask,
 one value at a time: yours or theirs. Nothing changes until you press Finish, and
@@ -40,9 +41,13 @@ approved, changes requested or published.
 - **Safety points.** Before every risky step, Folio takes an invisible backup of all
   your work, including changes you haven't saved as a version yet.
 - **Never half-done.** An update either finishes completely or leaves everything as
-  it was. Cancelling is always safe.
+  it was. Cancelling is always safe, and if another tool or a crash leaves an update
+  half-done, Folio offers to undo it.
+- **Only your data.** Lock files (like `~$fees.xlsx`), system files and files that
+  look like passwords or keys (like `.env`) are never put in a version.
 - **Your words.** Folio never writes a description for you.
 - **No clutter in the repository.** Folio adds no files or settings to your project.
+  It needs the folder to be trusted (VS Code asks the first time you open it).
 
 ## Requirements
 
@@ -68,6 +73,10 @@ approved, changes requested or published.
   combined row by row. Otherwise it gets a whole-file choice too.
 - JSON with comments, numbers beyond 15–16 significant digits, or lists without an
   id field are handled safely but less finely.
+
+- Not in the panel yet: browsing your versions or restoring a safety point, seeing
+  what changed before choosing a value, and switching between drafts. Safety
+  points are kept, so nothing is lost meanwhile.
 
 See the [roadmap](https://github.com/orlandopalmeira/folio/milestones) for what's next.
 

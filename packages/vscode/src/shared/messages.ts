@@ -24,6 +24,12 @@ export type FolioState =
       sync: { published: string; ahead: number; behind: number; draftChanged: number } | null;
       /** Current commit, so a pending combine plan can be dropped when it no longer applies. */
       head: string | null;
+      /** Of `changedFiles`, the ones that were deleted. */
+      deletedFiles: string[];
+      /** New files Folio keeps out of versions (lock, system and password files). */
+      skippedFiles: string[];
+      /** When Folio last checked GitHub (ms since epoch), or null. */
+      lastChecked: number | null;
       /** True when the last attempt to reach GitHub failed. */
       offline: boolean;
       /** True when GitHub refused the connection for lack of a sign-in. */
@@ -89,4 +95,6 @@ export type WebviewToHost =
   /** Sends new versions to an existing pull request. */
   | { type: "send-draft" }
   | { type: "open-url"; url: string }
+  /** VS Code actions offered when there's no repository open. */
+  | { type: "run-command"; command: "open-folder" | "clone" }
   | { type: "open-file"; path: string };

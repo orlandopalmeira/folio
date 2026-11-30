@@ -10,8 +10,10 @@ export interface GitHubRepo {
 
 /** Reads owner and name from a github.com remote URL (HTTPS or SSH). */
 export function parseGitHubRemote(url: string): GitHubRepo | null {
+  // HTTPS, scp-style SSH, and ssh:// URLs (including GitHub's SSH-over-443
+  // host and an explicit port).
   const match =
-    /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(
+    /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@(?:ssh\.)?github\.com(?::\d+)?\/)([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(
       url.trim(),
     );
   return match ? { owner: match[1]!, repo: match[2]! } : null;
@@ -82,31 +84,44 @@ export class GitHub {
     return pull ? this.withReviews({ owner, repo }, pull) : null;
   }
 
+  /**
+   * Creates the pull request, then asks the chosen reviewers. The pull request
+   * exists even if GitHub refuses a reviewer; `reviewerProblem` says why.
+   */
   async createPullRequest(
     { owner, repo }: GitHubRepo,
     pr: { title: string; body: string; head: string; base: string; reviewers?: string[] },
-  ): Promise<PullRequest> {
+  ): Promise<PullRequest & { reviewerProblem?: string }> {
     const pull = await this.request<ApiPull>("POST", `/repos/${owner}/${repo}/pulls`, {
       title: pr.title,
       body: pr.body,
       head: pr.head,
       base: pr.base,
     });
+    let reviewerProblem: string | undefined;
     if (pr.reviewers && pr.reviewers.length > 0) {
-      // Best effort: the PR exists either way, and GitHub may assign reviewers itself.
       await this.request("POST", `/repos/${owner}/${repo}/pulls/${pull.number}/requested_reviewers`, {
         reviewers: pr.reviewers,
-      }).catch(() => undefined);
+      }).catch((error: unknown) => {
+        reviewerProblem = error instanceof Error ? error.message : String(error);
+      });
     }
-    return this.withReviews({ owner, repo }, pull);
+    const result = await this.withReviews({ owner, repo }, pull);
+    return reviewerProblem ? { ...result, reviewerProblem } : result;
   }
 
   /** People who can be asked to review: those with access to the repository. */
   async reviewers({ owner, repo }: GitHubRepo, exclude?: string): Promise<Person[]> {
-    const people = await this.request<{ login: string; type?: string }[]>(
-      "GET",
-      `/repos/${owner}/${repo}/assignees?per_page=100`,
-    );
+    // Every page (100 people each), up to a sane limit for a picker.
+    const people: { login: string; type?: string }[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const batch = await this.request<{ login: string; type?: string }[]>(
+        "GET",
+        `/repos/${owner}/${repo}/assignees?per_page=100&page=${page}`,
+      );
+      people.push(...batch);
+      if (batch.length < 100) break;
+    }
     return people
       .filter((p) => p.type !== "Bot" && p.login !== exclude)
       .map((p) => ({ login: p.login }));

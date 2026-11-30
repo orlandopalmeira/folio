@@ -5,8 +5,32 @@ export interface RepositoryStatus {
   branch: string | null;
   /** Files with changes that have not been saved as a version yet. */
   changedFiles: string[];
+  /** Those of `changedFiles` that were deleted. */
+  deletedFiles: string[];
+  /**
+   * New files Folio leaves out of versions: lock and system files (`~$x.xlsx`,
+   * `.DS_Store`…) and files that look like secrets (`.env`, keys).
+   */
+  skippedFiles: string[];
   /** True while git is in the middle of a rebase or merge. */
   operationInProgress: boolean;
+}
+
+export interface FileChange {
+  path: string;
+  /** Not known to git yet (a new file). */
+  untracked: boolean;
+  deleted: boolean;
+}
+
+/** Office/LibreOffice lock files and operating system clutter: never data. */
+const JUNK_FILE = /(^|\/)(~\$[^/]*|\.~lock\.[^/]*#|\.DS_Store|Thumbs\.db|desktop\.ini)$/i;
+/** Files that usually hold passwords or keys: never published by accident. */
+const SECRET_FILE = /(^|\/)(\.env(\.[^/]*)?|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)[^/]*)$/i;
+
+/** Whether Folio keeps a new (untracked) file out of versions. */
+export function isSkippedFile(path: string): boolean {
+  return JUNK_FILE.test(path) || SECRET_FILE.test(path);
 }
 
 /**
@@ -17,12 +41,19 @@ export class Repository {
   constructor(private readonly git: GitRunner) {}
 
   async status(): Promise<RepositoryStatus> {
-    const [branch, changedFiles, operationInProgress] = await Promise.all([
+    const [branch, changes, operationInProgress] = await Promise.all([
       this.currentBranch(),
-      this.changedFiles(),
+      this.changes(),
       this.isOperationInProgress(),
     ]);
-    return { branch, changedFiles, operationInProgress };
+    const kept = changes.filter((c) => !(c.untracked && isSkippedFile(c.path)));
+    return {
+      branch,
+      changedFiles: kept.map((c) => c.path),
+      deletedFiles: kept.filter((c) => c.deleted).map((c) => c.path),
+      skippedFiles: changes.filter((c) => c.untracked && isSkippedFile(c.path)).map((c) => c.path),
+      operationInProgress,
+    };
   }
 
   async currentBranch(): Promise<string | null> {
@@ -32,9 +63,15 @@ export class Repository {
     return result.exitCode === 0 ? result.stdout.trim() : null;
   }
 
+  /** Files changed since the last version, minus the ones Folio leaves out (see `isSkippedFile`). */
   async changedFiles(): Promise<string[]> {
+    return (await this.changes()).filter((c) => !(c.untracked && isSkippedFile(c.path))).map((c) => c.path);
+  }
+
+  /** Every change in the working tree, as `git status` sees it. */
+  async changes(): Promise<FileChange[]> {
     const result = await this.git.run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-    return parsePorcelainZ(result.stdout);
+    return parsePorcelainEntries(result.stdout);
   }
 
   async isOperationInProgress(): Promise<boolean> {
@@ -142,6 +179,20 @@ export class Repository {
 
 /** The oldest git Folio works with (`merge-tree --write-tree`). */
 export const MINIMUM_GIT_VERSION: readonly [number, number] = [2, 38];
+
+/** Parses `git status --porcelain=v1 -z` into changes. */
+export function parsePorcelainEntries(output: string): FileChange[] {
+  const entries = output.split("\0").filter((entry) => entry.length > 0);
+  const changes: FileChange[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    const status = entry.slice(0, 2);
+    changes.push({ path: entry.slice(3), untracked: status === "??", deleted: status.includes("D") });
+    // Renames and copies are followed by the original path, which we skip.
+    if (status.includes("R") || status.includes("C")) i++;
+  }
+  return changes;
+}
 
 /** Parses `git status --porcelain=v1 -z` into a list of paths. */
 export function parsePorcelainZ(output: string): string[] {

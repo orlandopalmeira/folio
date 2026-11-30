@@ -23,6 +23,13 @@
   "engines": {
     "vscode": "^1.100.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Folio runs Git in this folder (and Git runs the repository's hooks), so it needs the folder to be trusted."
+    },
+    "virtualWorkspaces": false
+  },
   "categories": [
     "SCM Providers",
     "Other"
@@ -44,9 +51,6 @@
     "media/**",
     "CHANGELOG.md",
     "LICENSE"
-  ],
-  "extensionDependencies": [
-    "vscode.git"
   ],
   "contributes": {
     "viewsContainers": {

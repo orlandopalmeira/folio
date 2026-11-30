@@ -58,13 +58,28 @@ function StateView({ state, ...props }: ViewProps & { state: FolioState }) {
     case "loading":
       return <p className="text-muted-foreground">Loading…</p>;
     case "no-folder":
-      return <Message title="No folder open" body="Open the folder of a project to start working." />;
+      return (
+        <>
+          <Message title="No folder open" body="Open the folder of a project from GitHub to start working." />
+          <Button width="full" onClick={() => vscode.postMessage({ type: "run-command", command: "open-folder" })}>
+            Open folder
+          </Button>
+          <Button width="full" variant="secondary" onClick={() => vscode.postMessage({ type: "run-command", command: "clone" })}>
+            Get a copy of a GitHub repository
+          </Button>
+        </>
+      );
     case "not-a-repository":
       return (
-        <Message
-          title="This folder isn't connected to GitHub"
-          body="Folio works with folders cloned from a GitHub repository."
-        />
+        <>
+          <Message
+            title="This folder isn't a copy of a GitHub repository"
+            body="Folio works with folders copied (cloned) from a GitHub repository. Open one, or get a copy of one."
+          />
+          <Button width="full" variant="secondary" onClick={() => vscode.postMessage({ type: "run-command", command: "clone" })}>
+            Get a copy of a GitHub repository
+          </Button>
+        </>
       );
     case "error":
       return <Message title="Something went wrong" body={state.message} tone="danger" />;
@@ -77,6 +92,18 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
   const onPublished = state.branch !== null && state.branch === state.defaultBranch;
   const changed = state.changedFiles.length;
 
+  // Until the interrupted update is undone, every other action would be refused.
+  if (state.operationInProgress) {
+    return (
+      <>
+        <header className="flex items-baseline justify-between gap-2">
+          <h1 className="text-sm font-semibold break-all">{state.repositoryName}</h1>
+        </header>
+        <InterruptedUpdate result={result} />
+      </>
+    );
+  }
+
   return (
     <>
       <header className="flex items-baseline justify-between gap-2">
@@ -84,7 +111,7 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
         <SyncBadge state={state} />
       </header>
 
-      {state.operationInProgress && <InterruptedUpdate result={result} />}
+
 
       <Card>
         <p className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -110,7 +137,12 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
               : `${changed} files changed since your last version`}
           </p>
         )}
-        {changed > 0 && <ChangedFiles files={state.changedFiles} />}
+        {changed > 0 && <ChangedFiles files={state.changedFiles} deleted={state.deletedFiles} />}
+        {state.skippedFiles.length > 0 && (
+          <p className="text-xs text-muted-foreground break-all">
+            Not included in versions: {state.skippedFiles.join(", ")} (temporary, system or password files).
+          </p>
+        )}
       </Card>
 
       {plan ? (
@@ -187,7 +219,13 @@ function SyncBadge({ state }: { state: ReadyState }) {
   if (behind === 0 && draftChanged > 0) {
     return <span className="text-xs text-warning shrink-0">● Your draft changed on GitHub</span>;
   }
-  if (behind === 0) return <span className="text-xs text-success shrink-0">● Up to date</span>;
+  if (behind === 0) {
+    return (
+      <span className="text-xs text-success shrink-0" title={lastChecked(state.lastChecked)}>
+        ● Up to date
+      </span>
+    );
+  }
   return (
     <span className="text-xs text-warning shrink-0">
       ● {behind === 1 ? "1 new published version" : `${behind} new published versions`}
@@ -254,7 +292,7 @@ function SyncAction({
           )}
         </>
       )}
-      {notice && <p className="text-success">{notice}</p>}
+      {notice && <p role="status" className="text-success">{notice}</p>}
       {/* A clash isn't a failure: nothing was touched, so no alarming red. */}
       {op.error && <p className={files.length > 0 ? "text-warning" : "text-danger"}>{op.error}</p>}
       {files.length > 0 && <ChangedFiles files={files} />}
@@ -277,14 +315,18 @@ function CombinePanel({ plan, result }: { plan: CombinePlan; result: OperationRe
   return (
     <Card>
       <p className="font-medium">
-        {count === 0
+        {plan.alreadyPublished
+          ? "Your changes are already in the published version"
+          : count === 0
           ? `Folio can combine your changes with ${them}'s`
           : count === 1
             ? `1 change clashes with ${them}'s`
             : `${count} changes clash with ${them}'s`}
       </p>
       <p className="text-muted-foreground">
-        {count === 0
+        {plan.alreadyPublished
+          ? "Its pull request was probably merged. Catch up to continue from the published version; nothing of yours is lost."
+          : count === 0
           ? "Nothing clashes once the changes are compared value by value."
           : "Choose which value to keep. Nothing changes until you press Finish."}
       </p>
@@ -305,12 +347,12 @@ function CombinePanel({ plan, result }: { plan: CombinePlan; result: OperationRe
           Combined automatically: {plan.autoMerged.join(", ")}
         </p>
       )}
-      {plan.versions > 1 && (
+      {plan.versions > 1 && !plan.alreadyPublished && (
         <p className="text-xs text-muted-foreground">
           Your {plan.versions} versions will become one, keeping all their descriptions.
         </p>
       )}
-      {op.error && <p className="text-danger">{op.error}</p>}
+      {op.error && <p role="alert" className="text-danger">{op.error}</p>}
 
       <div className="flex gap-2">
         <Button
@@ -320,7 +362,15 @@ function CombinePanel({ plan, result }: { plan: CombinePlan; result: OperationRe
             vscode.postMessage({ type: "finish-combine", answers });
           }}
         >
-          {op.busy ? "Combining…" : count === 0 ? "Combine" : "Finish"}
+          {op.busy
+            ? "Combining…"
+            : plan.alreadyPublished
+              ? "Catch up"
+              : count === 0
+                ? "Combine"
+                : answered < count
+                  ? `Finish (${count - answered} left)`
+                  : "Finish"}
         </Button>
         <Button
           variant="secondary"
@@ -366,11 +416,7 @@ function ConflictCard({
       const describe = (row: string[] | null) =>
         row === null
           ? "Deleted"
-          : row
-              .map((value, i) => [conflict.header[i], value] as const)
-              .filter(([, value]) => value !== conflict.row)
-              .map(([column, value]) => `${column}: ${show(value)}`)
-              .join(" · ");
+          : row.map((value, i) => `${conflict.header[i] ?? `column ${i + 1}`}: ${show(value)}`).join(" · ");
       mine = describe(conflict.mine);
       other = describe(conflict.theirs);
       break;
@@ -476,7 +522,7 @@ function PullRequestSection({
   const open = pr && pr.state === "open";
 
   if (!open) {
-    if (pr?.state === "merged") {
+    if (pr?.state === "merged" && draft.unsent === 0) {
       return (
         <Card>
           <p className="font-medium text-success">Published ✓</p>
@@ -503,8 +549,8 @@ function PullRequestSection({
         {unsaved && (
           <p className="text-xs text-muted-foreground">Changes not saved as a version won't be included.</p>
         )}
-        {opening.error && <p className="text-danger">{opening.error}</p>}
-        {notice && <p className="text-success">{notice}</p>}
+        {opening.error && <p role="alert" className="text-danger">{opening.error}</p>}
+        {notice && <p role="status" className="text-success">{notice}</p>}
       </div>
     );
   }
@@ -530,11 +576,7 @@ function PullRequestSection({
       <p className={review.tone}>{pr.draft ? "Marked as draft on GitHub." : review.text}</p>
       {draft.unsent > 0 && (
         <>
-          <p className="text-warning">
-            {draft.unsent === 1
-              ? "1 version isn't in the pull request yet."
-              : `${draft.unsent} versions aren't in the pull request yet.`}
-          </p>
+          <p className="text-warning">Your draft has changes the pull request doesn't show yet.</p>
           <Button
             width="full"
             variant="secondary"
@@ -549,8 +591,8 @@ function PullRequestSection({
           </Button>
         </>
       )}
-      {sending.error && <p className="text-danger">{sending.error}</p>}
-      {notice && <p className="text-success">{notice}</p>}
+      {sending.error && <p role="alert" className="text-danger">{sending.error}</p>}
+      {notice && <p role="status" className="text-success">{notice}</p>}
     </Card>
   );
 }
@@ -592,11 +634,17 @@ function CreatePullRequestForm({
 
   return (
     <Card>
-      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy, title === form.title && body === form.body)}>
         <p className="font-medium">Create pull request</p>
         <label className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Title</span>
-          <Input autoFocus value={title} disabled={op.busy} onChange={(e) => setTitle(e.target.value)} />
+          <Input
+            autoFocus
+            value={title}
+            maxLength={256}
+            disabled={op.busy}
+            onChange={(e) => setTitle(e.target.value)}
+          />
         </label>
         <label className="flex flex-col gap-1">
           <span className="text-xs text-muted-foreground">Description (optional)</span>
@@ -653,7 +701,7 @@ function CreatePullRequestForm({
           </label>
         )}
 
-        {op.error && <p className="text-danger">{op.error}</p>}
+        {op.error && <p role="alert" className="text-danger">{op.error}</p>}
         <div className="flex gap-2">
           <Button type="submit" disabled={!valid || op.busy}>
             {op.busy ? "Creating…" : "Create pull request"}
@@ -691,22 +739,36 @@ function showJson(text: string): { text: string; title?: string } {
   return { text };
 }
 
+/** "Checked GitHub 3 minutes ago", for the status badge's tooltip. */
+function lastChecked(at: number | null): string {
+  if (!at) return "Not checked with GitHub yet";
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return "Checked GitHub just now";
+  return minutes === 1 ? "Checked GitHub 1 minute ago" : `Checked GitHub ${minutes} minutes ago`;
+}
+
 const MAX_FILES_SHOWN = 8;
 
-function ChangedFiles({ files }: { files: string[] }) {
+function ChangedFiles({ files, deleted = [] }: { files: string[]; deleted?: string[] }) {
   const shown = files.slice(0, MAX_FILES_SHOWN);
   return (
     <ul className="flex flex-col gap-0.5">
       {shown.map((file) => (
-        <li key={file} className="truncate">
-          <button
-            type="button"
-            className="cursor-pointer text-link hover:underline text-left"
-            title={file}
-            onClick={() => vscode.postMessage({ type: "open-file", path: file })}
-          >
-            {file}
-          </button>
+        <li key={file} className="min-w-0">
+          {deleted.includes(file) ? (
+            <span className="block truncate text-muted-foreground line-through" title={`${file} (deleted)`}>
+              {file}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="block w-full cursor-pointer truncate text-left text-link hover:underline"
+              title={file}
+              onClick={() => vscode.postMessage({ type: "open-file", path: file })}
+            >
+              {file}
+            </button>
+          )}
         </li>
       ))}
       {files.length > shown.length && (
@@ -780,7 +842,7 @@ function NewDraft({
 
   return (
     <Card>
-      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy, title.trim() === "")}>
         <label className="flex flex-col gap-1">
           <span className="font-medium">What are you working on?</span>
           <Input
@@ -799,7 +861,7 @@ function NewDraft({
             ? `Draft name: ${buildBranchName(title, state.branchPrefix)}`
             : "Use at least one letter or number."}
         </p>
-        {op.error && <p className="text-danger">{op.error}</p>}
+        {op.error && <p role="alert" className="text-danger">{op.error}</p>}
         <div className="flex gap-2">
           <Button type="submit" disabled={!valid || op.busy}>
             {op.busy ? "Creating…" : "Create draft"}
@@ -847,7 +909,7 @@ function SaveVersion({ state, result }: { state: ReadyState; result: OperationRe
 
   return (
     <Card>
-      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy)}>
+      <form className="flex flex-col gap-2" onSubmit={submit} onKeyDown={escapeTo(close, op.busy, message.trim() === "")}>
         <label className="flex flex-col gap-1">
           <span className="font-medium">What changed?</span>
           <Textarea
@@ -867,7 +929,7 @@ function SaveVersion({ state, result }: { state: ReadyState; result: OperationRe
         <p className="text-xs text-muted-foreground">
           Your colleagues will read this when they review the draft.
         </p>
-        {op.error && <p className="text-danger">{op.error}</p>}
+        {op.error && <p role="alert" className="text-danger">{op.error}</p>}
         <div className="flex gap-2">
           <Button type="submit" disabled={!valid || op.busy}>
             {op.busy ? "Saving…" : "Save version"}
@@ -881,9 +943,10 @@ function SaveVersion({ state, result }: { state: ReadyState; result: OperationRe
   );
 }
 
-function escapeTo(close: () => void, busy: boolean) {
+/** Escape closes a form only when nothing was typed in it, so no text is lost by accident. */
+function escapeTo(close: () => void, busy: boolean, untouched: boolean) {
   return (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !busy) close();
+    if (event.key === "Escape" && !busy && untouched) close();
   };
 }
 

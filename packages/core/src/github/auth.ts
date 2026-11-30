@@ -11,7 +11,7 @@ export type RemoteKind = "https" | "ssh" | "other";
 /** Whether a remote URL points to github.com over HTTPS, over SSH, or elsewhere. */
 export function githubRemoteKind(url: string): RemoteKind {
   if (/^https:\/\/([^@/]+@)?github\.com\//i.test(url)) return "https";
-  if (/^(ssh:\/\/)?git@github\.com[:/]/i.test(url)) return "ssh";
+  if (/^(git@github\.com:|ssh:\/\/git@(ssh\.)?github\.com(:\d+)?\/)/i.test(url)) return "ssh";
   return "other";
 }
 
@@ -54,6 +54,8 @@ export function githubAuthEnv(token: string, options: { viaHttps?: boolean } = {
   if (options.viaHttps) {
     entries.push(["url.https://github.com/.insteadOf", "git@github.com:"]);
     entries.push(["url.https://github.com/.insteadOf", "ssh://git@github.com/"]);
+    entries.push(["url.https://github.com/.insteadOf", "ssh://git@ssh.github.com:443/"]);
+    entries.push(["url.https://github.com/.insteadOf", "ssh://git@github.com:22/"]);
   }
   const env: Record<string, string> = { GIT_CONFIG_COUNT: String(entries.length) };
   entries.forEach(([key, value], i) => {

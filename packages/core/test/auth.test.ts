@@ -18,6 +18,8 @@ describe("githubRemoteKind", () => {
     ["https://ana@github.com/o/r.git", "https"],
     ["git@github.com:o/r.git", "ssh"],
     ["ssh://git@github.com/o/r.git", "ssh"],
+    ["ssh://git@ssh.github.com:443/o/r.git", "ssh"],
+    ["ssh://git@github.com:22/o/r.git", "ssh"],
     ["https://gitlab.com/o/r.git", "other"],
     ["/tmp/remote.git", "other"],
   ])("%s is %s", (url, kind) => {
@@ -47,7 +49,7 @@ describe("githubAuthEnv", () => {
 
   it("can rewrite SSH URLs to HTTPS for one command", () => {
     const env = githubAuthEnv("tok", { viaHttps: true });
-    expect(env.GIT_CONFIG_COUNT).toBe("3");
+    expect(env.GIT_CONFIG_COUNT).toBe("5");
     expect([env.GIT_CONFIG_VALUE_1, env.GIT_CONFIG_VALUE_2]).toEqual(["git@github.com:", "ssh://git@github.com/"]);
   });
 });

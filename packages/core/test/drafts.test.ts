@@ -174,4 +174,16 @@ describe("Drafts", () => {
       expect(await sandbox.git(dir, "rev-list", "--count", "main")).toBe("1\n");
     });
   });
+
+  it("never puts lock files, clutter or likely secrets in a version", async () => {
+    await drafts.create("December fees");
+    await writeFile(join(dir, "fees.csv"), "currency,fee\nEUR,1.6\n");
+    await writeFile(join(dir, "~$fees.xlsx"), "lock");
+    await writeFile(join(dir, ".env"), "API_KEY=secret");
+    await drafts.saveVersion("EUR fee");
+
+    const files = (await sandbox.git(dir, "show", "--name-only", "--format=", "HEAD")).trim().split("\n");
+    expect(files).toEqual(["fees.csv"]);
+    await expect(drafts.saveVersion("only junk left")).rejects.toMatchObject({ code: "nothing-to-save" });
+  });
 });

@@ -115,4 +115,13 @@ describe("Publish", () => {
     expect((error as PublishError).code).toBe("changed-on-github");
     expect(await remoteHead("feature/december-fees")).toBe(ritas);
   });
+
+  it("keeps the suggested title short, with the full first line in the description", async () => {
+    const long = `December fees ${"and more detail ".repeat(30)}`.trim();
+    await save("fees.csv", "currency,fee\nEUR,1.6\n", long);
+    const text = await publish.suggestedText();
+    expect(text.title.length).toBeLessThanOrEqual(101);
+    expect(text.title.endsWith("…")).toBe(true);
+    expect(text.body).toBe(long);
+  });
 });

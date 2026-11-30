@@ -78,9 +78,14 @@ export class Publish {
   async suggestedText(): Promise<{ title: string; body: string }> {
     const messages = await this.messages();
     const [first = ""] = messages;
-    const [title = "", ...rest] = first.split("\n");
-    if (messages.length <= 1) return { title: title.trim(), body: rest.join("\n").trim() };
-    return { title: title.trim(), body: messages.map((m) => `- ${m.replace(/\n/g, "\n  ")}`).join("\n") };
+    const [line = "", ...rest] = first.split("\n");
+    const { title, cut } = shortTitle(line.trim());
+    if (messages.length <= 1) {
+      // A long first line keeps all its words: in full in the description.
+      const body = [cut ? line.trim() : "", rest.join("\n").trim()].filter(Boolean).join("\n\n");
+      return { title, body };
+    }
+    return { title, body: messages.map((m) => `- ${m.replace(/\n/g, "\n  ")}`).join("\n") };
   }
 
   /**
@@ -161,4 +166,17 @@ export class Publish {
     const result = await this.git.run(["rev-parse", "--quiet", "--verify", ref], { allowFailure: true });
     return result.exitCode === 0;
   }
+}
+
+/** GitHub rejects pull request titles longer than this. */
+export const MAX_TITLE_LENGTH = 256;
+/** Suggested titles are kept shorter, to read well in lists. */
+const SUGGESTED_TITLE_LENGTH = 100;
+
+/** The first line of a message as a title, cut at a word if it's too long. */
+function shortTitle(line: string): { title: string; cut: boolean } {
+  if (line.length <= SUGGESTED_TITLE_LENGTH) return { title: line, cut: false };
+  const slice = line.slice(0, SUGGESTED_TITLE_LENGTH);
+  const space = slice.lastIndexOf(" ");
+  return { title: `${(space > 40 ? slice.slice(0, space) : slice).trimEnd()}…`, cut: true };
 }

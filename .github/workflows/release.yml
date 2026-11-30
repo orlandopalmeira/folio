@@ -37,6 +37,15 @@ jobs:
         id: version
         run: echo "version=$(node -p "require('./packages/vscode/package.json').version")" >> "$GITHUB_OUTPUT"
 
+      - name: Check the tag is on main
+        if: env.DRY_RUN == 'false'
+        run: |
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points to a commit that isn't on main. Release only what was merged."
+            exit 1
+          fi
+
       - name: Check the tag matches the version
         if: env.DRY_RUN == 'false'
         run: |

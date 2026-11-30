@@ -123,7 +123,13 @@ export class Drafts {
       throw new DraftError("nothing-to-save", "There are no changes to save.");
     }
 
+    // Lock files, system clutter and likely secrets stay out of the version.
+    // (Decided before staging: once staged they're no longer "new files".)
+    const skipped = (await this.repo.status()).skippedFiles;
     await this.git.run(["add", "--all"]);
+    if (skipped.length > 0) {
+      await this.git.run(["--literal-pathspecs", "reset", "--quiet", "--", ...skipped]);
+    }
     // Message through stdin, kept as typed: "whitespace" cleanup keeps lines
     // starting with "#" (e.g. "#12 December fees"), which "strip" would delete.
     await this.git.run(["commit", "--quiet", "--cleanup=whitespace", "--file=-"], { input: `${text}\n` });
