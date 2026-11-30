@@ -1,5 +1,12 @@
 import * as vscode from "vscode";
-import { GitHub, parseGitHubRemote, type GitHubRepo, type GitRunner } from "@folio/core";
+import {
+  GitHub,
+  parseGitHubRemote,
+  type GitHubRepo,
+  type GitResult,
+  type GitRunOptions,
+  type GitRunner,
+} from "@folio/core";
 
 /** Scope needed to push and open pull requests in private repositories. */
 const SCOPES = ["repo"];
@@ -35,11 +42,13 @@ export class GitHubAccess {
   }
 
   /**
-   * Credentials for `git push` over HTTPS, passed through the environment so
-   * the token never appears in a command line. SSH remotes use the user's keys.
+   * Credentials for git's network commands over HTTPS, passed through the
+   * environment so the token never appears in a command line. Without them a
+   * private repository cloned by VS Code (whose own credentials only reach
+   * VS Code's git) can't be fetched or pushed. SSH remotes use the user's keys.
    */
-  async pushEnv(remoteUrl: string): Promise<Record<string, string> | undefined> {
-    if (!/^https:\/\//i.test(remoteUrl)) return undefined;
+  async networkEnv(remoteUrl: string): Promise<Record<string, string> | undefined> {
+    if (!/^https:\/\/([^@/]+@)?github\.com\//i.test(remoteUrl)) return undefined;
     const session = await this.session(false);
     if (!session) return undefined;
     const basic = Buffer.from(`x-access-token:${session.accessToken}`).toString("base64");
@@ -48,5 +57,26 @@ export class GitHubAccess {
       GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
       GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
     };
+  }
+}
+
+/** Git commands that talk to GitHub. */
+const NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "ls-remote"]);
+
+/**
+ * A GitRunner that signs git's network commands in with the user's VS Code
+ * GitHub account (when the remote is HTTPS). Everything else passes through.
+ */
+export class SignedInGitRunner implements GitRunner {
+  constructor(
+    private readonly inner: GitRunner,
+    private readonly access: GitHubAccess,
+  ) {}
+
+  async run(args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
+    if (!NETWORK_COMMANDS.has(args[0] ?? "")) return this.inner.run(args, options);
+    const remote = await this.access.remote(this.inner);
+    const env = remote ? await this.access.networkEnv(remote.url) : undefined;
+    return this.inner.run(args, env ? { ...options, env: { ...options.env, ...env } } : options);
   }
 }

@@ -13,11 +13,12 @@ import {
   Sync,
   SyncError,
   type CombinePlan,
+  type GitRunner,
   type PullRequest,
 } from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
 import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
-import { GitHubAccess } from "./GitHubAccess.js";
+import { GitHubAccess, SignedInGitRunner } from "./GitHubAccess.js";
 
 export class FolioViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "folio.home";
@@ -101,7 +102,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
             if (!remote || !client) throw new Error("Sign in to GitHub to create a pull request.");
             const publish = new Publish(git);
             if (message.combine) await publish.combineVersions();
-            await publish.send(await this.github.pushEnv(remote.url));
+            await publish.send();
             const info = await publish.info();
             if (!info) throw new Error("Open a draft first.");
             const pr = await client.github.createPullRequest(remote.repo, {
@@ -121,7 +122,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
           async (git) => {
             const remote = await this.github.remote(git);
             if (!remote) throw new Error("This folder isn't connected to GitHub.");
-            await new Publish(git).send(await this.github.pushEnv(remote.url));
+            await new Publish(git).send();
             await this.loadPullRequest(git, false);
           },
           "The pull request now has your latest versions.",
@@ -150,14 +151,14 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder || Date.now() - this.lastFetch < minInterval) return;
     this.lastFetch = Date.now();
-    const git = new NodeGitRunner(folder.uri.fsPath);
+    const git = this.git(folder);
     this.offline = !(await new Sync(git).fetch());
     if (!this.offline) await this.loadPullRequest(git, false).catch(() => undefined);
     await this.refresh();
   }
 
   /** Looks up the current draft's pull request. Never asks the user to sign in. */
-  private async loadPullRequest(git: NodeGitRunner, interactive: boolean): Promise<void> {
+  private async loadPullRequest(git: GitRunner, interactive: boolean): Promise<void> {
     const branch = await new Repository(git).currentBranch();
     const remote = await this.github.remote(git);
     if (!branch || !remote) return;
@@ -169,7 +170,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   private async openPullRequestForm(): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) return;
-    const git = new NodeGitRunner(folder.uri.fsPath);
+    const git = this.git(folder);
     try {
       const remote = await this.github.remote(git);
       if (!remote) throw new Error("This folder isn't connected to a GitHub repository.");
@@ -193,7 +194,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) return;
     try {
-      const result = await new Sync(new NodeGitRunner(folder.uri.fsPath)).sync();
+      const result = await new Sync(this.git(folder)).sync();
       this.offline = false;
       this.lastFetch = Date.now();
       if (result.kind === "conflict") {
@@ -219,18 +220,23 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   /** Runs an operation, reports how it went to the webview, then refreshes. */
   private async run(
     operation: Operation,
-    action: (git: NodeGitRunner) => Promise<void>,
+    action: (git: GitRunner) => Promise<void>,
     notice?: string,
   ) {
     const folder = vscode.workspace.workspaceFolders?.[0];
     try {
       if (!folder) throw new Error("Open the folder of a project first.");
-      await action(new NodeGitRunner(folder.uri.fsPath));
+      await action(this.git(folder));
       this.post({ type: "operation-result", operation, ok: true, ...(notice ? { notice } : {}) });
     } catch (error) {
       this.post({ type: "operation-result", operation, ok: false, error: describeError(error) });
     }
     await this.refresh();
+  }
+
+  /** Git for the open folder, signed in to GitHub for network commands. */
+  private git(folder: vscode.WorkspaceFolder): GitRunner {
+    return new SignedInGitRunner(new NodeGitRunner(folder.uri.fsPath), this.github);
   }
 
   private post(message: HostToWebview): void {
