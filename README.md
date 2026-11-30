@@ -28,24 +28,14 @@ turns Git into something that feels like a shared drive with drafts:
 
 ## Roadmap
 
-**v0.1**
-- [x] Panel with repository state
-- [x] Safety points engine: snapshot, list, restore, prune (`@folio/core`)
-- [ ] Safety points taken automatically before every operation (as each operation lands)
-- [x] New draft (branch name generated from the title, with your team's prefix)
-- [x] Save version (with a required message)
-- [x] Safe sync with `main` (rebase that never leaves you stuck; checks GitHub every 5 minutes)
-- [x] Create PR (optional reviewers, suggestion to combine versions), using your VS Code GitHub sign-in
+**Done**: drafts, versions, safe sync, safety points before every risky operation,
+conflict cards, CSV and JSON merged by structure, pull requests with review status,
+GitHub access over HTTPS and SSH through your VS Code sign-in.
 
-**Next**
-- [x] Conflict cards ("yours" or "theirs", per cell, row or file)
-- [x] Semantic merge for CSV (row identity by key column)
-- [x] Semantic merge for JSON (key by key; array items matched by identity)
-- [ ] Version history and restore
-- [x] PR status (waiting, approved, changes requested, merged)
-- [ ] Publish (merge) from Folio
-- [ ] Branch naming from GitHub rulesets and existing branches
-- [ ] Semantic merge for YAML, keeping comments
+**Next**: planned work lives in [GitHub milestones](https://github.com/orlandopalmeira/folio/milestones):
+**v0.1.0** (first Marketplace release), **v0.2** (history and restore, cleanup,
+team branch conventions, publishing from Folio, switching drafts) and **Later**
+(YAML, Excel). Each issue records the decisions already made and when it's done.
 
 ## Repository layout
 

@@ -6,8 +6,17 @@ It feels like a shared drive with drafts. Every change you make is judged by one
 question: would a finance person, who has never heard of a rebase, stay calm and
 in control?
 
-`README.md` holds the user-facing pitch and the **roadmap** (the source of truth for
-what is done and what is next).
+`README.md` holds the user-facing pitch.
+
+## What to work on next
+
+The roadmap lives in **GitHub issues grouped by milestone** (`v0.1.0`, then `v0.2`,
+then `Later`): `gh issue list --milestone <name>`, `gh issue view <n>`. Each issue
+records the decisions already taken and a "Done when" checklist; treat those as
+the spec and raise anything that contradicts them with the owner. When asked for
+"the next thing", take the open issues of the earliest open milestone. The PR that
+implements an issue says `Closes #<n>`. New ideas or follow-ups found while
+working are proposed to the owner as new issues for the right milestone.
 
 ## Vocabulary
 
