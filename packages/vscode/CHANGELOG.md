@@ -2,7 +2,7 @@
 
 All notable changes to Folio. Each release's section is also its GitHub release notes.
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-11-30
 
 First public preview. The whole flow works end to end on GitHub repositories:
 
