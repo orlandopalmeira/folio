@@ -325,7 +325,8 @@ describe("Combine (sync with clashes)", () => {
       expect(await readFile(join(dir, "excel.csv"))).toEqual(mine);
     });
 
-    it("treats a file named with a leading ':' as that file, not a git pattern", async () => {
+    // Windows doesn't allow ":" in file names, so the problem can't happen there.
+    it.skipIf(process.platform === "win32")("treats a file named with a leading ':' as that file, not a git pattern", async () => {
       const rita = await sandbox.clone("rita-colon");
       await writeFile(join(rita, ":notes.txt"), "a\nb\nc\n");
       await sandbox.git(rita, "add", "--", ":(literal):notes.txt");
