@@ -158,6 +158,9 @@ pnpm demo setup                              # playground; see README "Playgroun
 
 ## Workflow
 
+- Adversarial reviews: the owner runs `/adversarial-review [focus]`
+  (`.claude/skills/adversarial-review/`); each review is recorded as a closed issue
+  labelled `adversarial-review` and a `review-YYYY-MM-DD` tag.
 - One branch and one pull request per change, against `main`. The owner reviews
   and merges; agents never merge. When a change depends on an unmerged one, stack
   the PR on that branch and say so in the description.
