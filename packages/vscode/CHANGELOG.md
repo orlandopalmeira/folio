@@ -2,6 +2,28 @@
 
 All notable changes to Folio. Each release's section is also its GitHub release notes.
 
+## [0.1.1] - 2026-11-30
+
+Fixes from Folio's first adversarial review. Every one of them was reproduced first.
+
+### Your files are safer
+- A file on your side and a folder with the same name on a colleague's side could lose one of them. Folio now stops, explains, and changes nothing.
+- A CSV whose column names contain semicolons could end up with the same row twice when you and a colleague edited the same cell. Folio now asks you which value to keep.
+- Cells beyond the last named column of a CSV were dropped. Such files now get a whole-file choice. Untouched cells keep their exact text, and a byte order mark you added (so Excel reads accents) is kept.
+- Starting a new draft from another draft could bring that draft's versions along. Folio now asks you to save your changes first.
+- When the published version isn't called `main` or `master`, Folio could save versions straight onto it. It now learns the right name from GitHub.
+- If creating a pull request fails after combining your versions, they are put back as they were.
+
+### Clearer messages
+- A hidden `.DS_Store` or `.env` that a colleague published no longer blocks "Get latest changes" with a cryptic message. Folio names the file.
+- A save stopped by a check in the repository no longer leaves files half-prepared.
+- The panel no longer shows "An update was interrupted" while a normal update is running.
+- You now see why a new draft may not have the latest published changes, and when an interrupted update was undone.
+- "No access on GitHub" when your account can't open the repository, instead of "Offline".
+- Being offline, or lacking write access, when sending is said plainly. Before, the message blamed your credentials or showed raw Git output.
+- A folder that isn't linked to github.com says why it can't create pull requests.
+- Shared or network folders that Git refuses to use get an explanation.
+
 ## [0.1.0] - 2026-11-30
 
 First public preview. The whole flow works end to end on GitHub repositories:
