@@ -2,13 +2,23 @@
   "name": "folio",
   "displayName": "Folio",
   "description": "Git without the scary parts: drafts, safe syncing and painless conflicts for people who just edit data files.",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "preview": true,
   "publisher": "orlandopalmeira",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#3B5BDB",
+    "theme": "dark"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/orlandopalmeira/folio.git"
+    "url": "https://github.com/orlandopalmeira/folio.git",
+    "directory": "packages/vscode"
+  },
+  "homepage": "https://github.com/orlandopalmeira/folio#readme",
+  "bugs": {
+    "url": "https://github.com/orlandopalmeira/folio/issues"
   },
   "engines": {
     "vscode": "^1.100.0"
@@ -31,7 +41,9 @@
     "dist/extension.cjs",
     "dist/webview/index.js",
     "dist/webview/index.css",
-    "media/**"
+    "media/**",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "extensionDependencies": [
     "vscode.git"
@@ -91,8 +103,8 @@
     "watch:webview": "vite build --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "test": "node scripts/smoke.cjs",
-    "package": "vsce package --no-dependencies",
-    "publish": "vsce publish --no-dependencies"
+    "package": "vsce package --no-dependencies --baseImagesUrl https://github.com/orlandopalmeira/folio/raw/HEAD/packages/vscode/ --baseContentUrl https://github.com/orlandopalmeira/folio/blob/HEAD/packages/vscode/",
+    "publish": "vsce publish --no-dependencies --baseImagesUrl https://github.com/orlandopalmeira/folio/raw/HEAD/packages/vscode/ --baseContentUrl https://github.com/orlandopalmeira/folio/blob/HEAD/packages/vscode/"
   },
   "devDependencies": {
     "@folio/core": "workspace:*",
