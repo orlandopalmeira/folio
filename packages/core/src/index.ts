@@ -1,6 +1,6 @@
 export type { GitRunner, GitRunOptions, GitResult } from "./git/GitRunner.js";
 export { GitCommandError } from "./git/GitRunner.js";
-export { Repository, parsePorcelainZ, parsePorcelainEntries, isSkippedFile, MINIMUM_GIT_VERSION } from "./git/Repository.js";
+export { Repository, fetchRemote, parsePorcelainZ, parsePorcelainEntries, isSkippedFile, MINIMUM_GIT_VERSION } from "./git/Repository.js";
 export type { RepositoryStatus, FileChange } from "./git/Repository.js";
 export { slugify, buildBranchName, validateBranchName } from "./drafts/branchName.js";
 export type { BranchNameProblem } from "./drafts/branchName.js";

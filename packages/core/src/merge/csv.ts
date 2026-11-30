@@ -63,7 +63,10 @@ export type CsvMergeResult =
 const BOM = "﻿";
 
 export function detectDelimiter(firstLine: string): string {
-  const counts = [",", ";", "\t"].map((d) => [d, firstLine.split(d).length - 1] as const);
+  // Delimiters inside quoted names ("Notes; remarks") don't count: they once
+  // made ";" win in a "," file, so every row became one big key.
+  const unquoted = firstLine.replace(/"(?:[^"]|"")*"?/g, "");
+  const counts = [",", ";", "\t"].map((d) => [d, unquoted.split(d).length - 1] as const);
   counts.sort((a, b) => b[1] - a[1]);
   return counts[0]![1] > 0 ? counts[0]![0] : ",";
 }
@@ -154,7 +157,8 @@ export function parseCsv(text: string, delimiter?: string): CsvTable {
 }
 
 function formatField(value: string, delimiter: string, wasQuoted: boolean): string {
-  return wasQuoted || /["\r\n]/.test(value) || value.includes(delimiter) || value !== value.trim()
+  // Only what CSV requires: an unquoted " x " stays unquoted, byte for byte.
+  return wasQuoted || /["\r\n]/.test(value) || value.includes(delimiter)
     ? `"${value.replace(/"/g, '""')}"`
     : value;
 }
@@ -208,6 +212,11 @@ export function mergeCsv(
   const header = b.header.fields;
   if (new Set(header).size !== header.length) {
     return { kind: "unsupported", reason: "Two columns have the same name." };
+  }
+  // Cells beyond the last named column have no column to be merged by: a
+  // rebuilt row would silently drop them.
+  if ([b, m, t].some((table) => table.rows.some((row) => row.fields.length > header.length))) {
+    return { kind: "unsupported", reason: "Some rows have more cells than there are columns." };
   }
   const key =
     options.keyColumn !== undefined ? header.indexOf(options.keyColumn) : detectKeyColumn(header, [b, m, t]);
@@ -303,7 +312,12 @@ export function mergeCsv(
 
   // A published file with a single line has no line ending to copy: use the other sides'.
   const eol = t.eolKnown ? t.eol : m.eolKnown ? m.eol : b.eol;
-  const lines = [t.header.raw, ...records.map((r) => r.prefix + r.raw)];
+  // A byte order mark only mine added or removed (Excel needs one to read
+  // accents) is mine's change to keep.
+  const bom = (table: CsvTable) => table.header.raw.startsWith(BOM);
+  let headerRaw = t.header.raw;
+  if (bom(m) !== bom(b) && bom(t) === bom(b)) headerRaw = bom(m) ? BOM + headerRaw : headerRaw.slice(BOM.length);
+  const lines = [headerRaw, ...records.map((r) => r.prefix + r.raw)];
   let text = lines.join(eol);
   if (t.trailer) {
     // The last blank line's ending is the file's final newline, if it has one.

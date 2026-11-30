@@ -1,5 +1,5 @@
 import type { GitRunner } from "../git/GitRunner.js";
-import { Repository } from "../git/Repository.js";
+import { Repository, fetchRemote } from "../git/Repository.js";
 import { SafetyPoints, type SafetyPoint } from "../safety/SafetyPoints.js";
 import { Combine, wouldOverwriteMessage, type CombinePlan } from "./Combine.js";
 
@@ -65,10 +65,7 @@ export class Sync {
 
   /** Downloads what others published. Returns false when offline. */
   async fetch(): Promise<boolean> {
-    const result = await this.git.run(["fetch", "--quiet", "--prune", this.remote], {
-      allowFailure: true,
-    });
-    return result.exitCode === 0;
+    return (await fetchRemote(this.git, this.remote)).exitCode === 0;
   }
 
   /** How the current branch compares to the published version, as last fetched. */
@@ -193,7 +190,7 @@ export class Sync {
   }
 
   private async refuseToReplaceIgnored(target: string): Promise<void> {
-    const replaced = await this.repo.ignoredFilesReplacedBy(target);
+    const replaced = await this.repo.untrackedFilesReplacedBy(target);
     if (replaced.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(replaced));
   }
 
