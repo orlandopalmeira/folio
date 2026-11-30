@@ -1,6 +1,7 @@
 import type { GitRunner } from "../git/GitRunner.js";
 import { Repository } from "../git/Repository.js";
 import { mergeCsv, type CsvConflict, type Side } from "../merge/csv.js";
+import { mergeJson, type JsonConflict } from "../merge/json.js";
 import { SafetyPoints } from "../safety/SafetyPoints.js";
 
 /** A whole file both sides changed that Folio can't merge by structure. */
@@ -12,7 +13,7 @@ export interface FileConflict {
   theirs: "changed" | "deleted";
 }
 
-export type Conflict = (CsvConflict | FileConflict) & { file: string };
+export type Conflict = (CsvConflict | JsonConflict | FileConflict) & { file: string };
 
 /**
  * Everything needed to bring a draft up to date when git alone can't:
@@ -171,7 +172,7 @@ export class Combine {
   ): Promise<
     | { kind: "content"; text: string; mode: string }
     | { kind: "entry"; entry: Entry | null }
-    | { kind: "conflicts"; conflicts: (CsvConflict | FileConflict)[] }
+    | { kind: "conflicts"; conflicts: (CsvConflict | JsonConflict | FileConflict)[] }
   > {
     const [b, m, t] = await Promise.all([
       this.entry(base, file),
@@ -186,7 +187,14 @@ export class Combine {
       if (result.kind === "conflicts") return { kind: "conflicts", conflicts: result.conflicts };
     }
 
-    // Whole-file choice: binaries, other formats, and CSVs that can't be merged by row.
+    if (file.toLowerCase().endsWith(".json") && b && m && t) {
+      const [bt, mt, tt] = await Promise.all([this.readBlob(b.oid), this.readBlob(m.oid), this.readBlob(t.oid)]);
+      const result = mergeJson(bt, mt, tt, { resolutions: answers });
+      if (result.kind === "merged") return { kind: "content", text: result.text, mode: t.mode };
+      if (result.kind === "conflicts") return { kind: "conflicts", conflicts: result.conflicts };
+    }
+
+    // Whole-file choice: binaries, other formats, and CSV/JSON files that can't be merged by structure.
     const side = answers[""];
     if (side) return { kind: "entry", entry: side === "mine" ? m : t };
     return {

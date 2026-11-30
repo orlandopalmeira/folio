@@ -256,7 +256,7 @@ function CombinePanel({ plan, result }: { plan: CombinePlan; result: OperationRe
       </p>
       <p className="text-muted-foreground">
         {count === 0
-          ? "Nothing clashes once rows are compared one by one."
+          ? "Nothing clashes once the changes are compared value by value."
           : "Choose which value to keep. Nothing changes until you press Finish."}
       </p>
 
@@ -322,6 +322,8 @@ function ConflictCard({
   let hint: string | null = null;
   let mine: string;
   let other: string;
+  let mineTitle: string | undefined;
+  let otherTitle: string | undefined;
 
   switch (conflict.kind) {
     case "cell":
@@ -344,6 +346,19 @@ function ConflictCard({
       other = describe(conflict.theirs);
       break;
     }
+    case "value": {
+      where = conflict.path.length === 0 ? "Whole file" : conflict.path.map((segment) => (segment === "" ? "(empty name)" : segment)).join(" › ");
+      if (conflict.base !== null) hint = `was ${showJson(conflict.base).text}`;
+      else if (conflict.mine !== null && conflict.theirs !== null) hint = "new";
+      const gone = conflict.base !== null ? "Deleted" : "Not there";
+      const m = conflict.mine === null ? { text: gone } : showJson(conflict.mine);
+      const t = conflict.theirs === null ? { text: gone } : showJson(conflict.theirs);
+      mine = m.text;
+      other = t.text;
+      mineTitle = "title" in m ? m.title : undefined;
+      otherTitle = "title" in t ? t.title : undefined;
+      break;
+    }
     case "file":
       where = "Whole file";
       mine = conflict.mine === "deleted" ? "Deleted" : "Your version";
@@ -358,8 +373,8 @@ function ConflictCard({
         {hint && <> · {hint}</>}
       </p>
       <div className="grid grid-cols-2 gap-1.5">
-        <Choice label="Yours" value={mine} selected={answer === "mine"} disabled={disabled} onClick={() => onAnswer("mine")} />
-        <Choice label={theirs} value={other} selected={answer === "theirs"} disabled={disabled} onClick={() => onAnswer("theirs")} />
+        <Choice label="Yours" value={mine} title={mineTitle} selected={answer === "mine"} disabled={disabled} onClick={() => onAnswer("mine")} />
+        <Choice label={theirs} value={other} title={otherTitle} selected={answer === "theirs"} disabled={disabled} onClick={() => onAnswer("theirs")} />
       </div>
     </div>
   );
@@ -368,12 +383,14 @@ function ConflictCard({
 function Choice({
   label,
   value,
+  title,
   selected,
   disabled,
   onClick,
 }: {
   label: string;
   value: string;
+  title?: string | undefined;
   selected: boolean;
   disabled: boolean;
   onClick: () => void;
@@ -390,7 +407,7 @@ function Choice({
       )}
     >
       <span className="text-xs text-muted-foreground">{selected ? `✓ ${label}` : label}</span>
-      <span className="font-medium break-all">{value}</span>
+      <span className="font-medium break-all" title={title}>{value}</span>
     </button>
   );
 }
@@ -622,6 +639,28 @@ function CreatePullRequestForm({
 }
 
 const show = (value: string) => (value === "" ? "(empty)" : value);
+
+const JSON_PREVIEW_CHARS = 80;
+
+/** A JSON value (compact text) as people would read it: plain strings without quotes, long structures cut short. */
+function showJson(text: string): { text: string; title?: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { text };
+  }
+  // Strings can be as long as structures (and hold line breaks): cut them the same way, keeping the full text as a tooltip.
+  if (typeof parsed === "string") {
+    return parsed.length > JSON_PREVIEW_CHARS
+      ? { text: `${parsed.slice(0, JSON_PREVIEW_CHARS)}…`, title: parsed }
+      : { text: show(parsed) };
+  }
+  if (typeof parsed === "object" && parsed !== null && text.length > JSON_PREVIEW_CHARS) {
+    return { text: `${text.slice(0, JSON_PREVIEW_CHARS)}…`, title: text };
+  }
+  return { text };
+}
 
 const MAX_FILES_SHOWN = 8;
 

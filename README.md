@@ -40,7 +40,7 @@ turns Git into something that feels like a shared drive with drafts:
 **Next**
 - [x] Conflict cards ("yours" or "theirs", per cell, row or file)
 - [x] Semantic merge for CSV (row identity by key column)
-- [ ] Semantic merge for JSON
+- [x] Semantic merge for JSON (key by key; array items matched by identity)
 - [ ] Version history and restore
 - [x] PR status (waiting, approved, changes requested, merged)
 - [ ] Publish (merge) from Folio
@@ -82,6 +82,8 @@ colleague's:
 pnpm demo setup                 # prints the folder to open in the F5 window
 pnpm demo colleague             # a colleague changes the USD fee: Folio combines it with yours
 pnpm demo colleague --conflict  # a colleague changes the same EUR fee you did
+pnpm demo colleague --json      # a colleague changes daily.USD in limits.json: Folio combines it with your daily.EUR
+pnpm demo colleague --json-conflict  # a colleague changes the same daily.EUR value you did
 pnpm demo reset
 ```
 

@@ -5,6 +5,8 @@
  *   pnpm demo setup                 Create the playground (a fake GitHub + your copy)
  *   pnpm demo colleague             A colleague changes the USD fee (no clash for Folio)
  *   pnpm demo colleague --conflict  A colleague publishes a change to the EUR fee
+ *   pnpm demo colleague --json      A colleague changes limits.json daily.USD (no clash for Folio)
+ *   pnpm demo colleague --json-conflict  A colleague changes limits.json daily.EUR
  *   pnpm demo reset                 Delete the playground
  *
  * Everything lives in <system temp>/folio-demo (or FOLIO_DEMO_DIR).
@@ -63,13 +65,16 @@ Open this folder in the "Run Folio extension" window (F5):
   ${you}
 
 Try:
-  1. Create a draft, change the EUR fee in fees.csv, save a version.
-  2. pnpm demo colleague --conflict   (Rita changes EUR too)
-     or pnpm demo colleague           (Rita changes USD: Folio combines both)
+  1. Create a draft, change the EUR fee in fees.csv (or daily.EUR in limits.json), save a version.
+  2. pnpm demo colleague --conflict        (Rita changes the EUR fee too)
+     pnpm demo colleague                   (Rita changes the USD fee: Folio combines both)
+     pnpm demo colleague --json-conflict   (Rita changes daily.EUR too)
+     pnpm demo colleague --json            (Rita changes daily.USD: Folio combines both)
   3. In Folio: "Get latest changes".`);
 }
 
-function colleaguePublishes(conflict) {
+function colleaguePublishes(mode) {
+  const conflict = mode === "conflict";
   if (!existsSync(colleague)) {
     console.error("No playground yet. Run: pnpm demo setup");
     process.exit(1);
@@ -77,7 +82,19 @@ function colleaguePublishes(conflict) {
   git(colleague, "pull", "--quiet", "--rebase", "origin", "main");
   const stamp = new Date().toISOString().slice(11, 19);
   let summary;
-  if (conflict) {
+  if (mode === "json" || mode === "json-conflict") {
+    // daily.USD is the line right after daily.EUR: git calls it a clash,
+    // Folio compares keys and combines both changes.
+    const key = mode === "json" ? "USD" : "EUR";
+    const file = join(colleague, "limits.json");
+    const limits = JSON.parse(readFileSync(file, "utf8"));
+    let value;
+    do value = Math.round(5 + Math.random() * 20) * 1000;
+    while (value === limits.daily[key]);
+    limits.daily[key] = value;
+    writeFileSync(file, `${JSON.stringify(limits, null, 2)}\n`);
+    summary = `the daily ${key} limit is now ${value}`;
+  } else if (conflict) {
     const value = (1 + Math.random() * 2).toFixed(2);
     const file = join(colleague, "fees.csv");
     writeFileSync(file, readFileSync(file, "utf8").replace(/^EUR,.*$/m, `EUR,${value}`));
@@ -93,7 +110,7 @@ function colleaguePublishes(conflict) {
   git(colleague, "commit", "--quiet", "-am", `Rita: ${summary} (${stamp})`);
   git(colleague, "push", "--quiet", "origin", "main");
   console.log(
-    `Rita published: ${summary}.${conflict ? " This clashes if you changed EUR too." : ""}\n` +
+    `Rita published: ${summary}.${conflict || mode === "json-conflict" ? " This clashes if you changed EUR too." : ""}\n` +
       `Folio checks every 5 minutes; press the refresh button in the panel to see it now.`,
   );
 }
@@ -104,13 +121,13 @@ switch (command) {
     setup();
     break;
   case "colleague":
-    colleaguePublishes(flag === "--conflict");
+    colleaguePublishes(flag === "--conflict" ? "conflict" : flag === "--json" ? "json" : flag === "--json-conflict" ? "json-conflict" : "csv");
     break;
   case "reset":
     rmSync(root, { recursive: true, force: true });
     console.log(`Removed ${root}`);
     break;
   default:
-    console.log("Usage: pnpm demo <setup | colleague [--conflict] | reset>");
+    console.log("Usage: pnpm demo <setup | colleague [--conflict | --json | --json-conflict] | reset>");
     process.exit(command ? 1 : 0);
 }

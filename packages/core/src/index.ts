@@ -31,3 +31,5 @@ export {
   isHttpsAuthFailure,
 } from "./github/auth.js";
 export type { RemoteKind, TokenProvider } from "./github/auth.js";
+export { mergeJson } from "./merge/json.js";
+export type { JsonConflict, JsonMergeResult } from "./merge/json.js";

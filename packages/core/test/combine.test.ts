@@ -7,6 +7,7 @@ import { NodeGitRunner } from "../src/node/index.js";
 import { Sandbox } from "./helpers/sandbox.js";
 
 const FEES = "currency,fee\nEUR,1.5\nUSD,1.2\nGBP,1.3\n";
+const LIMITS = '{\n  "daily": {\n    "EUR": 10000,\n    "USD": 12000\n  },\n  "name": "limits"\n}\n';
 
 describe("Combine (sync with clashes)", () => {
   let sandbox: Sandbox;
@@ -21,6 +22,11 @@ describe("Combine (sync with clashes)", () => {
     const seed = await sandbox.clone("seed2");
     await writeFile(join(seed, "fees.csv"), FEES);
     await writeFile(join(seed, "logo.png"), "PNG v1");
+    await writeFile(join(seed, "limits.json"), LIMITS);
+    await writeFile(join(seed, "crlf.json"), `\uFEFF${LIMITS.replace(/\n/g, "\r\n")}`);
+    await writeFile(join(seed, "Upper.JSON"), LIMITS);
+    await writeFile(join(seed, "gone.json"), LIMITS);
+    await writeFile(join(seed, "moved.json"), LIMITS);
     await sandbox.git(seed, "add", ".");
     await sandbox.git(seed, "commit", "-m", "More data");
     await sandbox.git(seed, "push", "origin", "main");
@@ -155,5 +161,142 @@ describe("Combine (sync with clashes)", () => {
     const error = await combine.finish(plan, { [plan.conflicts[0]!.id]: "mine" }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CombineError);
     expect((error as CombineError).code).toBe("changed-meanwhile");
+  });
+
+  it("combines neighbouring JSON keys without asking", async () => {
+    await anaSaves("limits.json", LIMITS.replace("10000", "11000"));
+    await ritaPublishes({ "limits.json": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    expect(plan).toMatchObject({ autoMerged: ["limits.json"], conflicts: [], versions: 1, theirName: "Rita" });
+
+    await combine.finish(plan, {});
+    expect(await read("limits.json")).toBe(LIMITS.replace("10000", "11000").replace("12000", "13000"));
+    expect(await new Repository(git).status()).toMatchObject({ changedFiles: [], operationInProgress: false });
+  });
+
+  describe("the same JSON value changed differently", () => {
+    it.each([
+      ["mine", "11000"],
+      ["theirs", "9000"],
+    ] as const)("keeps %s when asked", async (side, value) => {
+      await anaSaves("limits.json", LIMITS.replace("10000", "11000"));
+      await ritaPublishes({ "limits.json": LIMITS.replace("10000", "9000") });
+
+      const plan = await syncConflict();
+      expect(plan.conflicts).toEqual([
+        expect.objectContaining({
+          file: "limits.json",
+          kind: "value",
+          path: ["daily", "EUR"],
+          base: "10000",
+          mine: "11000",
+          theirs: "9000",
+        }),
+      ]);
+      // The id is prefixed with the file name and still routes to the right file.
+      expect(plan.conflicts[0]!.id.startsWith("limits.json\u0000")).toBe(true);
+
+      await combine.finish(plan, { [plan.conflicts[0]!.id]: side });
+      expect(await read("limits.json")).toBe(LIMITS.replace("10000", value));
+    });
+  });
+
+  it("asks mine-or-theirs when a JSON file is invalid on one side", async () => {
+    await anaSaves("limits.json", LIMITS.replace("10000", "11000").replace("12000", "12000,"));
+    await ritaPublishes({ "limits.json": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    expect(plan.conflicts).toEqual([
+      expect.objectContaining({ file: "limits.json", kind: "file", mine: "changed", theirs: "changed" }),
+    ]);
+
+    await combine.finish(plan, { [plan.conflicts[0]!.id]: "theirs" });
+    expect(await read("limits.json")).toBe(LIMITS.replace("12000", "13000"));
+  });
+
+  it("answers a CSV clash and a JSON clash in the same sync", async () => {
+    await writeFile(join(dir, "fees.csv"), FEES.replace("EUR,1.5", "EUR,1.6"));
+    await writeFile(join(dir, "limits.json"), LIMITS.replace("10000", "11000"));
+    await drafts.saveVersion("Ana changes both");
+    await ritaPublishes({
+      "fees.csv": FEES.replace("EUR,1.5", "EUR,2.0"),
+      "limits.json": LIMITS.replace("10000", "9000"),
+    });
+
+    const plan = await syncConflict();
+    expect(plan.conflicts.map((c) => [c.file, c.kind]).sort()).toEqual([
+      ["fees.csv", "cell"],
+      ["limits.json", "value"],
+    ]);
+
+    const answers: Record<string, "mine" | "theirs"> = {};
+    for (const c of plan.conflicts) answers[c.id] = c.file === "fees.csv" ? "theirs" : "mine";
+    await combine.finish(plan, answers);
+    expect(await read("fees.csv")).toBe(FEES.replace("EUR,1.5", "EUR,2.0"));
+    expect(await read("limits.json")).toBe(LIMITS.replace("10000", "11000"));
+  });
+
+  it("keeps CRLF line endings and the byte order mark when merging JSON", async () => {
+    const crlf = (text: string) => `\uFEFF${text.replace(/\n/g, "\r\n")}`;
+    await anaSaves("crlf.json", crlf(LIMITS.replace("10000", "11000")));
+    await ritaPublishes({ "crlf.json": crlf(LIMITS.replace("12000", "13000")) });
+
+    const plan = await syncConflict();
+    expect(plan.autoMerged).toEqual(["crlf.json"]);
+    await combine.finish(plan, {});
+    expect(await read("crlf.json")).toBe(crlf(LIMITS.replace("10000", "11000").replace("12000", "13000")));
+  });
+
+  it("merges JSON files with an upper-case extension", async () => {
+    await anaSaves("Upper.JSON", LIMITS.replace("10000", "11000"));
+    await ritaPublishes({ "Upper.JSON": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    expect(plan).toMatchObject({ autoMerged: ["Upper.JSON"], conflicts: [] });
+    await combine.finish(plan, {});
+    expect(await read("Upper.JSON")).toBe(LIMITS.replace("10000", "11000").replace("12000", "13000"));
+  });
+
+  it("asks for the whole file when one side emptied a JSON file", async () => {
+    await anaSaves("limits.json", "");
+    await ritaPublishes({ "limits.json": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    expect(plan.conflicts).toEqual([expect.objectContaining({ file: "limits.json", kind: "file" })]);
+    await combine.finish(plan, { [plan.conflicts[0]!.id]: "theirs" });
+    expect(await read("limits.json")).toBe(LIMITS.replace("12000", "13000"));
+  });
+
+  it.each([
+    ["mine", false],
+    ["theirs", true],
+  ] as const)("asks for the whole file when a JSON file is deleted on one side and changed on the other (%s)", async (side, exists) => {
+    await rm(join(dir, "gone.json"));
+    await drafts.saveVersion("Ana removes gone.json");
+    await ritaPublishes({ "gone.json": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    expect(plan.conflicts).toEqual([
+      expect.objectContaining({ file: "gone.json", kind: "file", mine: "deleted", theirs: "changed" }),
+    ]);
+    await combine.finish(plan, { [plan.conflicts[0]!.id]: side });
+    await expect(read("gone.json").then(() => true, () => false)).resolves.toBe(exists);
+  });
+
+  it("stays safe when a JSON file is renamed on one side and edited on the other", async () => {
+    await sandbox.git(dir, "mv", "moved.json", "renamed.json");
+    await writeFile(join(dir, "renamed.json"), LIMITS.replace("10000", "11000"));
+    await drafts.saveVersion("Ana renames moved.json");
+    await ritaPublishes({ "moved.json": LIMITS.replace("12000", "13000") });
+
+    const plan = await syncConflict();
+    const answers = Object.fromEntries(plan.conflicts.map((c) => [c.id, "theirs" as const]));
+    await combine.finish(plan, answers);
+    for (const file of ["renamed.json", "moved.json"]) {
+      const text = await read(file).catch(() => null);
+      if (text !== null) expect(() => JSON.parse(text)).not.toThrow();
+    }
+    expect(await new Repository(git).status()).toMatchObject({ changedFiles: [], operationInProgress: false });
   });
 });
