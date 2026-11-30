@@ -145,4 +145,8 @@ pnpm demo setup                              # playground; see README "Playgroun
 - Code comments explain *why* (a constraint, a past bug, a user-facing reason),
   in one or two lines.
 - Release: the extension is published to the VS Code Marketplace as a Preview,
-  publisher `orlandopalmeira`, MIT licensed. The project is open source.
+  publisher `orlandopalmeira`, MIT licensed; the project is open source. To release,
+  bump `packages/vscode/package.json` `version`, add its section to
+  `packages/vscode/CHANGELOG.md`, merge, then the owner pushes the tag `v<version>`:
+  `.github/workflows/release.yml` tests, packages, creates the GitHub release and
+  publishes to the Marketplace when the `VSCE_PAT` secret exists.
