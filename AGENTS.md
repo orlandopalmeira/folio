@@ -97,7 +97,28 @@ pnpm monorepo, TypeScript (strict, `noUncheckedIndexedAccess`,
 - **Every network git command** (`fetch`, `push`, …) must go through
   `SignedInGitRunner`. HTTPS remotes get the VS Code token as an auth header via the
   environment. SSH remotes try the user's keys first, then retry over HTTPS with the
-  token. Tokens never appear in argv or config files.
+  token (only when the key is refused, not when the network fails). Tokens never
+  appear in argv or config files. Network commands have a time limit
+  (`NETWORK_TIMEOUT_MS`); a stalled connection must never hang the panel.
+- **File contents are bytes.** Read blobs with `binary: true` and decode strictly
+  (`decodeUtf8` in `Combine.ts`); only valid UTF-8 text is merged by structure.
+  Decoding an Excel "CSV" (Windows-1252) as UTF-8 silently corrupted every accent.
+- **Paths are literal.** Pass `--literal-pathspecs` (or `:(literal)`) whenever a
+  user's file name reaches git as a pathspec: a file named `:notes.txt` was read as
+  pathspec magic and deleted.
+- **One operation at a time.** The host queues every git operation
+  (`FolioViewProvider.exclusive`) and shares a running background fetch; git runs
+  with `GIT_OPTIONAL_LOCKS=0`. Parallel operations failed on `index.lock` or on the
+  shared safety point index, and overlapping fetches looked like "offline".
+- **A failed rebase isn't always a clash.** Only unmerged files make a conflict plan;
+  a lock or a hook failure is undone and reported as such (`SyncError` `busy`/`failed`).
+- **Work from the repository's top folder** (`git rev-parse --show-toplevel`): the
+  user may open a sub-folder, and git paths are relative to the top.
+- **Never replace what git considers expendable**: files hidden by `.gitignore` are
+  overwritten silently by rebase/reset and aren't in safety points, so sync and
+  combine check `Repository.ignoredFilesReplacedBy` first.
+- **New lock, system and likely-secret files** (`~$x.xlsx`, `.DS_Store`, `.env`,
+  keys) are left out of versions (`isSkippedFile`); keep that list conservative.
 - **Pushing** uses `--force-with-lease --force-if-includes`: Folio fetches in the
   background, which alone would make `--force-with-lease` overwrite a colleague's
   push.

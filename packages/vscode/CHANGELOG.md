@@ -15,5 +15,8 @@ First public preview. The whole flow works end to end on GitHub repositories:
   - Changes to different parts never clash. The file keeps its exact formatting.
   - Other files get a whole-file choice.
 - **Safety points**: an invisible backup of all your work before every risky step.
+- **Never stuck**: if an update is interrupted (by a crash or another tool), one click undoes it. Changes a reviewer adds to your draft on GitHub are brought in with "Get latest changes", so the pull request can always be updated.
+- **Only your data**: lock files (like `~$fees.xlsx`), system files and files that look like passwords or keys (like `.env`) are never put in a version.
+- **Safe with any file**: files Folio can't merge by structure, including CSVs saved in another encoding by Excel, get a whole-file choice and keep their exact bytes.
 - **Pull requests**: create one from the panel, with optional reviewers and the option to combine your versions into one. Then follow the review status: waiting, approved, changes requested or published.
 - **GitHub access**: works whether the repository was cloned over HTTPS or SSH, using the GitHub account you're signed in with in VS Code. You don't create tokens or install the `gh` CLI.

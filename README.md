@@ -33,9 +33,9 @@ conflict cards, CSV and JSON merged by structure, pull requests with review stat
 GitHub access over HTTPS and SSH through your VS Code sign-in.
 
 **Next**: planned work lives in [GitHub milestones](https://github.com/orlandopalmeira/folio/milestones):
-**v0.1.0** (first Marketplace release), **v0.2** (history and restore, cleanup,
-team branch conventions, publishing from Folio, switching drafts) and **Later**
-(YAML, Excel). Each issue records the decisions already made and when it's done.
+**v0.1.0** (first Marketplace release), **v0.2** (history and restore, seeing what
+changed, review comments in the panel, cleanup, team branch conventions, publishing
+from Folio, switching drafts) and **Later** (YAML, Excel). Each issue records the decisions already made and when it's done.
 
 ## Repository layout
 
