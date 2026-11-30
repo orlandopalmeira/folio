@@ -23,3 +23,11 @@ export { GitHub, GitHubError, parseGitHubRemote, summarizeReviews } from "./gith
 export type { GitHubRepo, PullRequest, ReviewState, Person, FetchLike } from "./github/GitHub.js";
 export { Publish, PublishError } from "./drafts/Publish.js";
 export type { DraftInfo, PublishErrorCode } from "./drafts/Publish.js";
+export {
+  SignedInGitRunner,
+  githubAuthEnv,
+  githubRemoteKind,
+  isSshFailure,
+  isHttpsAuthFailure,
+} from "./github/auth.js";
+export type { RemoteKind, TokenProvider } from "./github/auth.js";

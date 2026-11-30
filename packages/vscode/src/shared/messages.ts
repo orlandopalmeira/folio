@@ -24,6 +24,8 @@ export type FolioState =
       sync: { published: string; ahead: number; behind: number } | null;
       /** True when the last attempt to reach GitHub failed. */
       offline: boolean;
+      /** True when GitHub refused the connection for lack of a sign-in. */
+      needsSignIn: boolean;
       /** The current draft's versions and what was sent; null on the published version. */
       draft: DraftInfo | null;
       /** "owner/repo" when the folder comes from github.com. */
@@ -77,6 +79,7 @@ export type WebviewToHost =
   | { type: "finish-combine"; answers: Record<string, Side> }
   | { type: "cancel-combine" }
   | { type: "open-pr-form" }
+  | { type: "sign-in" }
   | { type: "create-pr"; title: string; body: string; reviewers: string[]; combine: boolean }
   /** Sends new versions to an existing pull request. */
   | { type: "send-draft" }

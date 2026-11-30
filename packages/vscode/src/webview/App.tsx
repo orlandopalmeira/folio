@@ -141,6 +141,17 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
 }
 
 function SyncBadge({ state }: { state: ReadyState }) {
+  if (state.needsSignIn) {
+    return (
+      <button
+        type="button"
+        className="cursor-pointer text-xs text-link hover:underline shrink-0"
+        onClick={() => vscode.postMessage({ type: "sign-in" })}
+      >
+        Sign in to GitHub
+      </button>
+    );
+  }
   if (state.offline) {
     return (
       <span className="text-xs text-muted-foreground shrink-0" title="Couldn't reach GitHub">

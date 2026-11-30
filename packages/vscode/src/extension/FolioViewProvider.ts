@@ -10,7 +10,10 @@ import {
   Publish,
   PublishError,
   Repository,
+  SignedInGitRunner,
   Sync,
+  isHttpsAuthFailure,
+  isSshFailure,
   SyncError,
   type CombinePlan,
   type GitRunner,
@@ -18,13 +21,15 @@ import {
 } from "@folio/core";
 import { NodeGitRunner } from "@folio/core/node";
 import type { FolioState, HostToWebview, Operation, WebviewToHost } from "../shared/messages.js";
-import { GitHubAccess, SignedInGitRunner } from "./GitHubAccess.js";
+import { GitHubAccess } from "./GitHubAccess.js";
 
 export class FolioViewProvider implements vscode.WebviewViewProvider {
   static readonly viewId = "folio.home";
 
   private view: vscode.WebviewView | undefined;
   private offline = false;
+  /** GitHub refused the connection: the user needs to sign in (or set up SSH). */
+  private needsSignIn = false;
   /** Choices waiting for the user after a sync with clashes. */
   private plan: CombinePlan | null = null;
   private lastFetch = 0;
@@ -49,7 +54,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
-    const state = await readState(this.offline);
+    const state = await readState(this.offline, this.needsSignIn);
     if (state.kind === "ready") {
       const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
       state.pullRequest = known;
@@ -91,6 +96,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
           }
         }, "Done. Your draft now has your changes and the published ones.");
       }
+      case "sign-in":
+        return this.signIn();
       case "open-pr-form":
         return this.openPullRequestForm();
       case "create-pr":
@@ -152,9 +159,16 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     if (!folder || Date.now() - this.lastFetch < minInterval) return;
     this.lastFetch = Date.now();
     const git = this.git(folder);
-    this.offline = !(await new Sync(git).fetch());
-    if (!this.offline) await this.loadPullRequest(git, false).catch(() => undefined);
+    const result = await git.run(["fetch", "--quiet", "--prune", "origin"], { allowFailure: true });
+    this.needsSignIn = result.exitCode !== 0 && (isHttpsAuthFailure(result.stderr) || isSshFailure(result.stderr));
+    this.offline = result.exitCode !== 0 && !this.needsSignIn;
+    if (result.exitCode === 0) await this.loadPullRequest(git, false).catch(() => undefined);
     await this.refresh();
+  }
+
+  /** Asks the user to sign in to GitHub in VS Code, then checks GitHub again. */
+  private async signIn(): Promise<void> {
+    if (await this.github.session(true)) await this.fetch();
   }
 
   /** Looks up the current draft's pull request. Never asks the user to sign in. */
@@ -196,6 +210,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     try {
       const result = await new Sync(this.git(folder)).sync();
       this.offline = false;
+      this.needsSignIn = false;
       this.lastFetch = Date.now();
       if (result.kind === "conflict") {
         // Nothing changed yet: the user answers the plan's questions first.
@@ -206,8 +221,13 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: "operation-result", operation: "sync", ok: true, notice });
       }
     } catch (error) {
-      if (error instanceof SyncError && error.code === "offline") this.offline = true;
-      this.post({ type: "operation-result", operation: "sync", ok: false, error: describeError(error) });
+      let message = describeError(error);
+      if (error instanceof SyncError && error.code === "offline") {
+        // Tell "can't reach GitHub" apart from "GitHub wants you to sign in".
+        await this.fetch();
+        if (this.needsSignIn) message = "GitHub needs you to sign in. Use \"Sign in to GitHub\" at the top.";
+      }
+      this.post({ type: "operation-result", operation: "sync", ok: false, error: message });
     }
     await this.refresh();
   }
@@ -236,7 +256,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
 
   /** Git for the open folder, signed in to GitHub for network commands. */
   private git(folder: vscode.WorkspaceFolder): GitRunner {
-    return new SignedInGitRunner(new NodeGitRunner(folder.uri.fsPath), this.github);
+    return new SignedInGitRunner(new NodeGitRunner(folder.uri.fsPath), this.github.token);
   }
 
   private post(message: HostToWebview): void {
@@ -244,7 +264,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-async function readState(offline: boolean): Promise<FolioState> {
+async function readState(offline: boolean, needsSignIn: boolean): Promise<FolioState> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return { kind: "no-folder" };
 
@@ -268,6 +288,7 @@ async function readState(offline: boolean): Promise<FolioState> {
       branchPrefix: branchPrefix(),
       sync,
       offline,
+      needsSignIn,
       draft,
       githubRepo: remote ? `${remote.repo.owner}/${remote.repo.repo}` : null,
       pullRequest: null,
