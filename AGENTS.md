@@ -165,6 +165,9 @@ pnpm demo setup                              # playground; see README "Playgroun
   changed, how it was verified, and what was not tested.
 - Code comments explain *why* (a constraint, a past bug, a user-facing reason),
   in one or two lines.
+- **No real company or organisation names anywhere** (code, tests, docs, issues,
+  commit messages): example data uses `example-org`, people are Ana and Rita.
+  Commits use the owner's GitHub noreply address, never a personal email.
 - Release: the extension is published to the VS Code Marketplace as a Preview,
   publisher `orlandopalmeira`, MIT licensed; the project is open source. To release,
   bump `packages/vscode/package.json` `version`, add its section to
