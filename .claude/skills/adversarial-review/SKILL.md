@@ -20,22 +20,41 @@ workflow) applies throughout.
 concentrates on it but still reports anything serious it trips over. Without one,
 the review covers the whole extension.
 
+**Mode**, from the branch checked out when the skill starts:
+
+- **Main mode** (on `main`): reviews what's published. Tagged and recorded as a
+  closed issue; fixes go to new branches from `main`.
+- **Branch mode** (on any other branch): reviews the owner's work in progress before
+  it's merged. The branch's own changes (`git diff origin/main...HEAD`) come first, then how
+  they interact with the rest of Folio. No review tag; fixes go to a branch stacked
+  on theirs; the record goes on the branch's pull request. Their commits are never
+  rewritten or added to.
+
+Steps below say where the modes differ.
+
 ## 1. Start from the published state
 
-- Require a clean checkout of an up-to-date `main` (`git status`, `git pull --ff-only`).
-  Otherwise stop and tell the owner what to do first.
+- Require a clean checkout (`git status`): uncommitted changes would make it unclear
+  what is being reviewed, so stop and ask the owner to commit or stash them first.
+  - Main mode: `main` must be up to date (`git pull --ff-only`).
+  - Branch mode: fetch `origin`; if the branch has an upstream, it must not be behind
+    it. Note whether it has an open pull request (`gh pr view --json number,url`).
 - Run `pnpm install && pnpm build && pnpm typecheck && pnpm test`; all must pass.
 - Find the previous review: the newest `review-*` tag and the closed issues labelled
   `adversarial-review` (their tables say what was already fixed or discarded, and why).
-  List what changed since that tag (`git log --oneline review-…..main`, `git diff --stat`).
-  First review: everything is new.
+  - Main mode: list what changed since that tag (`git log --oneline review-…..main`,
+    `git diff --stat`). First review: everything is new.
+  - Branch mode: list what the branch changes (`git log --oneline origin/main..HEAD`,
+    `git diff --stat origin/main...HEAD`). That is the first priority; changes on `main`
+    since the last review come second.
 - Read the open issues (`gh issue list --state open --limit 100`): findings already
   covered there are not new work.
-- Create the review tag on the reviewed commit now: `review-YYYY-MM-DD` (annotated),
-  pushed to `origin`. It marks what this review looked at.
+- Main mode only: create the review tag on the reviewed commit now:
+  `review-YYYY-MM-DD` (annotated), pushed to `origin`. It marks what this review
+  looked at. Branch mode creates no tag: the branch's code isn't published yet.
 
-Done when: tests pass on `main`, you know what changed since the last review, and you
-have the list of open issues and previously discarded findings.
+Done when: tests pass on the reviewed commit, you know what this review must look at
+first, and you have the list of open issues and previously discarded findings.
 
 ## 2. Plan the team
 
@@ -88,8 +107,14 @@ Done when: no finding is left without a verdict and a one-line reason.
 
 ## 6. Fix what's confirmed
 
-- Group fixes by theme (e.g. "data safety", "never stuck", "panel and GitHub"); one
-  branch per theme from `main`, stacked when themes touch the same files.
+- Group fixes by theme (e.g. "data safety", "never stuck", "panel and GitHub").
+  - Main mode: one branch per theme from `main`, stacked when themes touch the same
+    files; PRs target `main`.
+  - Branch mode: fixes go on a new branch from the reviewed branch's tip, named
+    `<branch>-review-fixes` (several, stacked, if themes are large), with a PR
+    **targeting the owner's branch**, so they decide what enters their work. If the
+    owner's branch isn't on GitHub yet, ask before pushing it; without that, keep the
+    fix branch local and report it.
 - Every fix gets a regression test (real git sandboxes, see `AGENTS.md`); UI changes
   are checked in a browser harness of the built webview. A lesson that cost a real
   bug goes into the gotchas of `AGENTS.md`.
@@ -99,8 +124,9 @@ Done when: no finding is left without a verdict and a one-line reason.
   `gh pr checks <n> --watch` and reports; never poll yourself. Fix real failures; a
   job that never got a runner is re-run, not "fixed".
 - **Merge only when the owner explicitly says so in this session.** When they do:
-  stacked PRs merge top-down with rebase, the bottom one into `main` after its own
-  CI passes, then branches are deleted.
+  stacked PRs merge top-down with rebase, the bottom one into its base after its own
+  CI passes, then branches are deleted. In branch mode that base is the owner's
+  branch, never `main`.
 
 Done when: every Confirmed finding is fixed in an open (or, with approval, merged)
 PR with green CI, or listed as not fixed with the reason.
@@ -116,16 +142,19 @@ Done when: the owner has decided on every proposed issue.
 
 ## 8. Record and clean up
 
-- Create a **closed** issue `Adversarial review YYYY-MM-DD` (label
-  `adversarial-review`; create the label if it's missing) with: the reviewed commit
-  and tag, the team, and one table of every finding (verdict, reason, PR or issue
-  link). This is what the next review reads.
+- Write the record: the reviewed commit, the team, and one table of every finding
+  (verdict, reason, PR or issue link).
+  - Main mode: a **closed** issue `Adversarial review YYYY-MM-DD` (label
+    `adversarial-review`; create the label if it's missing), naming the tag. This is
+    what the next review reads.
+  - Branch mode: a comment on the branch's pull request, titled `Adversarial review
+    YYYY-MM-DD`. No pull request yet: the record is only in your report.
 - Confirm the test repository has no leftovers: no `folio-review/*` branches and no
   open PRs from the review in `orlandopalmeira/Coisas-minhas`. Delete what's left.
 - Delete `REVIEW_DIR`.
 
-Done when: the record issue exists, the tag is pushed, and nothing from the review
-remains outside the PRs and issues.
+Done when: the record exists (issue and tag in main mode; PR comment or report in
+branch mode), and nothing from the review remains outside the PRs and issues.
 
 ## 9. Report to the owner
 

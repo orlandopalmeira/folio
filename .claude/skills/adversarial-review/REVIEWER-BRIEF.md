@@ -16,10 +16,12 @@ Copy this section into `REVIEW_DIR/BRIEF.md`, filling in `REVIEW_DIR` and the fo
 > **Folio**: read `AGENTS.md` at the repository root first (purpose, vocabulary,
 > principles, architecture, gotchas), then `README.md` and
 > `packages/vscode/README.md` (the Marketplace page: every promise there is a
-> target). The repository is at `<repository path>`; `main` is built.
+> target). The repository is at `<repository path>`, on `<branch under review>`,
+> built.
 >
-> **Focus**: `<focus, or "the whole extension">`. Changes since the last review come
-> first; still report anything serious elsewhere.
+> **Focus**: `<focus, or "the whole extension">`. First priority: `<on main: the
+> changes since the last review | on a work branch: the branch's own changes,
+> git diff origin/main...HEAD>`; still report anything serious elsewhere.
 >
 > **Hard rules**
 > - Never modify the repository: no edits, no git commands that change its state
