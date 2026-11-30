@@ -28,4 +28,4 @@ jobs:
       - run: pnpm test
       - name: Package extension
         if: matrix.os == 'ubuntu-latest'
-        run: pnpm --filter folio package
+        run: pnpm --filter folio-git package

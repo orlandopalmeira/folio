@@ -73,12 +73,12 @@ jobs:
       - run: pnpm test
 
       - name: Package the extension
-        run: pnpm --filter folio package
+        run: pnpm --filter folio-git package
       - name: Keep the package as a build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: folio-${{ steps.version.outputs.version }}.vsix
-          path: packages/vscode/folio-${{ steps.version.outputs.version }}.vsix
+          name: folio-git-${{ steps.version.outputs.version }}.vsix
+          path: packages/vscode/folio-git-${{ steps.version.outputs.version }}.vsix
           if-no-files-found: error
 
       - name: Create the GitHub release
@@ -87,7 +87,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            "packages/vscode/folio-${{ steps.version.outputs.version }}.vsix" \
+            "packages/vscode/folio-git-${{ steps.version.outputs.version }}.vsix" \
             --title "Folio ${{ steps.version.outputs.version }}" \
             --notes-file release-notes.md
 
@@ -101,4 +101,4 @@ jobs:
             exit 0
           fi
           cd packages/vscode
-          pnpm exec vsce publish --packagePath "folio-${{ steps.version.outputs.version }}.vsix"
+          pnpm exec vsce publish --packagePath "folio-git-${{ steps.version.outputs.version }}.vsix"

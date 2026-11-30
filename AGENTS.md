@@ -143,7 +143,7 @@ pnpm demo setup                              # playground; see README "Playgroun
 ```
 
 - Try the extension with **F5** in VS Code ("Run Folio extension" opens an
-  Extension Development Host). `pnpm --filter folio package` builds the `.vsix`.
+  Extension Development Host). `pnpm --filter folio-git package` builds the `.vsix`.
 - **Tests** run against real git repositories: `packages/core/test/helpers/sandbox.ts`
   creates a bare remote plus clones per test (Ana is the user, Rita the colleague).
   Behaviour gets a test with real git, not mocks; for anything a sync touches, assert
@@ -170,8 +170,9 @@ pnpm demo setup                              # playground; see README "Playgroun
   Commits use the owner's GitHub noreply address, never a personal email.
 - Release: the extension is published to the VS Code Marketplace as a Preview,
   publisher `orlandopalmeira`, MIT licensed; the project is open source. Marketplace
-  display names must be unique across all extensions ("Folio" alone is taken), so
-  `displayName` is "Folio: Git Without the Scary Parts". To release,
+  names and display names must be unique across all extensions ("folio" and "Folio"
+  are taken), so the extension is `orlandopalmeira.folio-git`, displayed as "Folio:
+  Git Without the Scary Parts". To release,
   bump `packages/vscode/package.json` `version`, add its section to
   `packages/vscode/CHANGELOG.md`, merge, then the owner pushes the tag `v<version>`:
   `.github/workflows/release.yml` tests, packages and creates the GitHub release
