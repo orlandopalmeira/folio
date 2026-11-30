@@ -152,8 +152,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
             const client = await this.github.client(true);
             if (!remote || !client) throw new Error("Sign in to GitHub to create a pull request.");
             const publish = new Publish(git);
-            if (message.combine) await publish.combineVersions();
-            await publish.send();
+            // A failed send puts the versions back as they were.
+            if (message.combine) await publish.combineAndSend();
+            else await publish.send();
             const info = await publish.info();
             if (!info) throw new Error("Open a draft first.");
             try {

@@ -22,6 +22,10 @@ describe("parseCsv", () => {
     expect(table.rows.map((r) => r.fields)).toEqual([["1", "2"]]);
   });
 
+  it("doesn't count delimiters inside a quoted column name", () => {
+    expect(parseCsv('id,"Notes; remarks; other"\n1,a\n').delimiter).toBe(",");
+  });
+
   it("ignores a byte order mark in the header", () => {
     expect(parseCsv("﻿id,x\n1,a\n").header.fields).toEqual(["id", "x"]);
   });
@@ -173,5 +177,32 @@ describe("mergeCsv", () => {
       // Generous for slow CI machines; the old quadratic version took ~30 s.
       expect(Date.now() - start).toBeLessThan(5000);
     }, 20_000);
+  });
+});
+
+describe("adversarial review 2026-11-30", () => {
+  it("asks about a cell both changed when a quoted column name holds semicolons", () => {
+    const base = 'id,"Notes; remarks; other"\n1,base\n2,x\n';
+    const result = mergeCsv(base, base.replace("1,base", "1,mine"), base.replace("1,base", "1,theirs"));
+    expect(result).toMatchObject({ kind: "conflicts", conflicts: [{ kind: "cell", row: "1", mine: "mine", theirs: "theirs" }] });
+  });
+
+  it("won't merge rows with more cells than columns, rather than drop them", () => {
+    const base = "id,fee,limit\n1,1.5,100\n2,2.0,200\n";
+    const mine = "id,fee,limit\n1,1.6,100,Ana's note\n2,2.0,200\n";
+    const theirs = "id,fee,limit\n1,1.5,150\n2,2.0,200\n";
+    expect(mergeCsv(base, mine, theirs)).toMatchObject({ kind: "unsupported" });
+  });
+
+  it("keeps untouched cells of a rebuilt row byte for byte", () => {
+    const base = "id,a,b\n1, x ,1\n";
+    expect(merged(base, "id,a,b\n1, x ,2\n", "id,a,b\n1, y ,1\n")).toBe("id,a,b\n1, y ,2\n");
+  });
+
+  it("keeps a byte order mark that only mine added or removed", () => {
+    const base = "id,fee\n1,1\n2,2\n";
+    expect(merged(base, "\uFEFFid,fee\n1,9\n2,2\n", "id,fee\n1,1\n2,8\n")).toBe("\uFEFFid,fee\n1,9\n2,8\n");
+    const withBom = "\uFEFF" + base;
+    expect(merged(withBom, "id,fee\n1,9\n2,2\n", "\uFEFFid,fee\n1,1\n2,8\n")).toBe("id,fee\n1,9\n2,8\n");
   });
 });

@@ -39,7 +39,12 @@ export interface CombinePlan {
   alreadyPublished: boolean;
 }
 
-export type CombineErrorCode = "changed-meanwhile" | "unanswered" | "unsaved-changes" | "would-overwrite";
+export type CombineErrorCode =
+  | "changed-meanwhile"
+  | "unanswered"
+  | "unsaved-changes"
+  | "would-overwrite"
+  | "file-and-folder";
 
 export class CombineError extends Error {
   constructor(
@@ -89,6 +94,9 @@ export class Combine {
     const autoMerged: string[] = [];
     const conflicts: Conflict[] = [];
     for (const file of conflicted) {
+      if (await this.isMadeUpPath(file, base, head, upstream)) {
+        throw new CombineError("file-and-folder", fileAndFolderMessage(file));
+      }
       const outcome = await this.resolveFile(file, base, head, upstream, {});
       if (outcome.kind === "content") autoMerged.push(file);
       else if (outcome.kind === "conflicts") conflicts.push(...outcome.conflicts.map((c) => ({ ...c, file, id: `${file}\u0000${c.id}` })));
@@ -134,6 +142,9 @@ export class Combine {
         for (const [id, side] of Object.entries(answers)) {
           if (id.startsWith(prefix)) fileAnswers[id.slice(prefix.length)] = side;
         }
+        if (await this.isMadeUpPath(file, base, head, upstream)) {
+          throw new CombineError("file-and-folder", fileAndFolderMessage(file));
+        }
         const outcome = await this.resolveFile(file, base, head, upstream, fileAnswers);
         if (outcome.kind === "conflicts") {
           throw new CombineError("changed-meanwhile", "The published version changed in the meantime. Sync again.");
@@ -170,7 +181,7 @@ export class Combine {
       ).stdout.trim();
     }
 
-    const overwritten = await this.repo.ignoredFilesReplacedBy(commit);
+    const overwritten = await this.repo.untrackedFilesReplacedBy(commit);
     if (overwritten.length > 0) {
       throw new CombineError("would-overwrite", wouldOverwriteMessage(overwritten));
     }
@@ -219,6 +230,16 @@ export class Combine {
       kind: "conflicts",
       conflicts: [{ id: "", kind: "file", mine: m ? "changed" : "deleted", theirs: t ? "changed" : "deleted" }],
     };
+  }
+
+  /**
+   * A file on one side and a folder of the same name on the other: merge-tree
+   * moves the file aside under a name no side has ("report~1a2b3c"). Answering
+   * a card about that name deleted one side's file, so Folio refuses instead.
+   */
+  private async isMadeUpPath(file: string, base: string, head: string, upstream: string): Promise<boolean> {
+    const entries = await Promise.all([base, head, upstream].map((rev) => this.entry(rev, file)));
+    return entries.every((entry) => entry === null);
   }
 
   /** `git merge-tree`: merges in memory, without touching files or index. */
@@ -274,4 +295,9 @@ export function decodeUtf8(bytes: Uint8Array): string | null {
 export function wouldOverwriteMessage(files: readonly string[]): string {
   const list = files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
   return `These files on your computer would be replaced by published ones: ${list}. Move them somewhere else, then try again.`;
+}
+
+function fileAndFolderMessage(file: string): string {
+  const name = file.replace(/~[0-9a-f]+$/, "");
+  return `"${name}" is a file on one side and a folder on the other, which Folio can't combine. Nothing was changed. Ask a colleague to rename one of them, then try again.`;
 }

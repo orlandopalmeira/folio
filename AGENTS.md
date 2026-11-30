@@ -115,8 +115,14 @@ pnpm monorepo, TypeScript (strict, `noUncheckedIndexedAccess`,
 - **Work from the repository's top folder** (`git rev-parse --show-toplevel`): the
   user may open a sub-folder, and git paths are relative to the top.
 - **Never replace what git considers expendable**: files hidden by `.gitignore` are
-  overwritten silently by rebase/reset and aren't in safety points, so sync and
-  combine check `Repository.ignoredFilesReplacedBy` first.
+  overwritten silently by rebase/reset and aren't in safety points, and files Folio
+  leaves out (`.DS_Store`, `.env`) make the whole rebase fail, so sync and combine
+  check `Repository.untrackedFilesReplacedBy` first.
+- **`merge-tree` invents paths**: a file on one side and a folder of the same name on
+  the other comes back as `report~<sha>`, a name no side has. A card about it deleted
+  one side's file; `Combine` refuses such clashes instead.
+- **Classify git failures by stderr only**: `push --porcelain` prints the draft's name
+  on stdout, and "Fix invoice 4030" once matched `403` as a credentials problem.
 - **New lock, system and likely-secret files** (`~$x.xlsx`, `.DS_Store`, `.env`,
   keys) are left out of versions (`isSkippedFile`); keep that list conservative.
 - **Pushing** uses `--force-with-lease --force-if-includes`: Folio fetches in the

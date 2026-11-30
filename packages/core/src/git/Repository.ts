@@ -1,4 +1,4 @@
-import type { GitRunner } from "./GitRunner.js";
+import type { GitResult, GitRunner } from "./GitRunner.js";
 
 export interface RepositoryStatus {
   /** Current branch name, or null when HEAD is detached. */
@@ -105,18 +105,18 @@ export class Repository {
 
   /**
    * Files that moving to `target` would create, but that already exist on disk
-   * as files the user's .gitignore hides. Git replaces those silently (it
-   * treats ignored files as expendable) and safety points don't include them,
-   * so Folio checks first.
+   * untracked: hidden by .gitignore (git replaces those silently, as
+   * expendable, and safety points don't include them) or left out by Folio
+   * (`.DS_Store`, `.env`…: git refuses and the whole update fails). Either way
+   * Folio checks first and names them.
    */
-  async ignoredFilesReplacedBy(target: string): Promise<string[]> {
+  async untrackedFilesReplacedBy(target: string): Promise<string[]> {
     const added = await this.git.run(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target]);
     const paths = added.stdout.split("\0").filter((p) => p.length > 0);
     if (paths.length === 0) return [];
-    const ignored = await this.git.run(
-      ["--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...paths],
-    );
-    return ignored.stdout.split("\0").filter((p) => p.length > 0);
+    // Without --exclude-standard: every untracked file, ignored or not.
+    const untracked = await this.git.run(["--literal-pathspecs", "ls-files", "-z", "--others", "--", ...paths]);
+    return untracked.stdout.split("\0").filter((p) => p.length > 0);
   }
 
   /**
@@ -206,4 +206,25 @@ export function parsePorcelainZ(output: string): string[] {
     if (status.includes("R") || status.includes("C")) i++;
   }
   return files;
+}
+
+/**
+ * Fetches `remote`, then makes sure the remote's default branch is known
+ * locally. Clones record it as `origin/HEAD`, but a folder set up by hand
+ * (init + remote add) has none, and a default branch other than main/master
+ * was then taken for a draft: versions were saved straight onto it.
+ */
+export async function fetchRemote(git: GitRunner, remote = "origin"): Promise<GitResult> {
+  const fetched = await git.run(["fetch", "--quiet", "--prune", remote], { allowFailure: true });
+  if (fetched.exitCode !== 0) return fetched;
+  const known = await git.run(["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`], { allowFailure: true });
+  if (known.exitCode === 0) return fetched;
+  const head = await git.run(["ls-remote", "--symref", remote, "HEAD"], { allowFailure: true });
+  const branch = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(head.stdout)?.[1];
+  if (branch) {
+    await git.run(["symbolic-ref", `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/${branch}`], {
+      allowFailure: true,
+    });
+  }
+  return fetched;
 }

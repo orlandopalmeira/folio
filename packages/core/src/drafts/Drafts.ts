@@ -1,5 +1,5 @@
-import type { GitRunner } from "../git/GitRunner.js";
-import { Repository } from "../git/Repository.js";
+import { GitCommandError, type GitRunner } from "../git/GitRunner.js";
+import { Repository, fetchRemote } from "../git/Repository.js";
 import { buildBranchName, slugify, validateBranchName } from "./branchName.js";
 
 export type DraftErrorCode =
@@ -10,7 +10,8 @@ export type DraftErrorCode =
   | "empty-message"
   | "nothing-to-save"
   | "on-published-version"
-  | "no-draft";
+  | "no-draft"
+  | "unsaved-changes";
 
 export class DraftError extends Error {
   constructor(
@@ -68,7 +69,7 @@ export class Drafts {
     }
 
     // Best effort: offline or without credentials we still create the draft.
-    await this.git.run(["fetch", "--quiet", remote], { allowFailure: true });
+    const fetched = await fetchRemote(this.git, remote);
 
     // A name already used (often last month's draft, merged long ago) gets a
     // number instead of a dead end: "december-fees-2".
@@ -89,7 +90,16 @@ export class Drafts {
         ["switch", "--no-track", "-c", branch, `${remote}/${published}`],
         { allowFailure: true },
       );
-      if (result.exitCode === 0) return { branch, fromLatest: true };
+      if (result.exitCode === 0) return { branch, fromLatest: fetched.exitCode === 0 };
+      // Starting from here instead is only right on the published version:
+      // from another draft, the new one would carry that draft's versions.
+      const current = await this.repo.currentBranch();
+      if (current !== null && current !== published) {
+        throw new DraftError(
+          "unsaved-changes",
+          "Your unsaved changes are in files this draft already changed. Save them as a version of this draft first, then create the new one.",
+        );
+      }
     }
 
     await this.git.run(["switch", "-c", branch]);
@@ -132,7 +142,16 @@ export class Drafts {
     }
     // Message through stdin, kept as typed: "whitespace" cleanup keeps lines
     // starting with "#" (e.g. "#12 December fees"), which "strip" would delete.
-    await this.git.run(["commit", "--quiet", "--cleanup=whitespace", "--file=-"], { input: `${text}\n` });
+    const commit = await this.git.run(["commit", "--quiet", "--cleanup=whitespace", "--file=-"], {
+      input: `${text}\n`,
+      allowFailure: true,
+    });
+    if (commit.exitCode !== 0) {
+      // A hook, a signing key or a missing name stopped it: leave nothing staged
+      // behind, so the folder is exactly as before the click.
+      await this.git.run(["reset", "--quiet"], { allowFailure: true });
+      throw new GitCommandError(["commit"], commit);
+    }
     const head = await this.git.run(["rev-parse", "HEAD"]);
     return { commit: head.stdout.trim() };
   }

@@ -1,5 +1,6 @@
 import type { GitRunner } from "../git/GitRunner.js";
 import { Repository } from "../git/Repository.js";
+import { isHttpsAuthFailure, isNetworkFailure, isSshFailure } from "../github/auth.js";
 import { SafetyPoints } from "../safety/SafetyPoints.js";
 
 export interface DraftInfo {
@@ -19,6 +20,8 @@ export type PublishErrorCode =
   | "no-versions"
   | "unsaved-changes"
   | "auth"
+  | "no-access"
+  | "offline"
   | "changed-on-github"
   | "rejected";
 
@@ -110,6 +113,22 @@ export class Publish {
   }
 
   /**
+   * Combines the draft's versions into one and sends it. If sending fails,
+   * the versions are put back as they were: a failed send changes nothing.
+   */
+  async combineAndSend(env?: Record<string, string>): Promise<void> {
+    const before = (await this.git.run(["rev-parse", "HEAD"])).stdout.trim();
+    await this.combineVersions();
+    try {
+      await this.send(env);
+    } catch (error) {
+      // Same files either way: only the versions go back to how they were.
+      await this.git.run(["reset", "--quiet", "--keep", before], { allowFailure: true });
+      throw error;
+    }
+  }
+
+  /**
    * Sends the draft's versions to GitHub. After a sync or a combine, the
    * versions on GitHub are replaced, but only if nobody else changed them
    * there in the meantime.
@@ -142,10 +161,22 @@ export class Publish {
         "Someone else changed this draft on GitHub. Get the latest changes first.",
       );
     }
-    if (/Authentication failed|could not read Username|Permission denied|403|terminal prompts disabled/i.test(output)) {
+    // Only git's own messages (stderr): stdout names the draft, and a draft
+    // called "Fix invoice 4030" once read as an HTTP 403.
+    const { stderr } = result;
+    if (isNetworkFailure(stderr)) {
+      throw new PublishError("offline", "Couldn't reach GitHub, so nothing was sent. Check your connection and try again.");
+    }
+    if (/returned error: 403|Permission to \S+ denied|Repository not found|not found\s*$/im.test(stderr)) {
+      throw new PublishError(
+        "no-access",
+        "Your GitHub account can't send drafts to this repository. Ask its owners for write access.",
+      );
+    }
+    if (isHttpsAuthFailure(stderr) || isSshFailure(stderr)) {
       throw new PublishError("auth", "GitHub didn't accept your credentials. Sign in to GitHub and try again.");
     }
-    throw new PublishError("rejected", `GitHub refused the draft: ${result.stderr.trim()}`);
+    throw new PublishError("rejected", `GitHub refused the draft: ${stderr.trim()}`);
   }
 
   private async requireDraft(): Promise<DraftInfo> {
