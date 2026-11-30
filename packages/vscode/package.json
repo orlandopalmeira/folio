@@ -1,6 +1,6 @@
 {
   "name": "folio",
-  "displayName": "Folio",
+  "displayName": "Folio: Git Without the Scary Parts",
   "description": "Git without the scary parts: drafts, safe syncing and painless conflicts for people who just edit data files.",
   "version": "0.1.0",
   "preview": true,

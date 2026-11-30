@@ -169,7 +169,9 @@ pnpm demo setup                              # playground; see README "Playgroun
   commit messages): example data uses `example-org`, people are Ana and Rita.
   Commits use the owner's GitHub noreply address, never a personal email.
 - Release: the extension is published to the VS Code Marketplace as a Preview,
-  publisher `orlandopalmeira`, MIT licensed; the project is open source. To release,
+  publisher `orlandopalmeira`, MIT licensed; the project is open source. Marketplace
+  display names must be unique across all extensions ("Folio" alone is taken), so
+  `displayName` is "Folio: Git Without the Scary Parts". To release,
   bump `packages/vscode/package.json` `version`, add its section to
   `packages/vscode/CHANGELOG.md`, merge, then the owner pushes the tag `v<version>`:
   `.github/workflows/release.yml` tests, packages and creates the GitHub release
