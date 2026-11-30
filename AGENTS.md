@@ -148,5 +148,7 @@ pnpm demo setup                              # playground; see README "Playgroun
   publisher `orlandopalmeira`, MIT licensed; the project is open source. To release,
   bump `packages/vscode/package.json` `version`, add its section to
   `packages/vscode/CHANGELOG.md`, merge, then the owner pushes the tag `v<version>`:
-  `.github/workflows/release.yml` tests, packages, creates the GitHub release and
-  publishes to the Marketplace when the `VSCE_PAT` secret exists.
+  `.github/workflows/release.yml` tests, packages and creates the GitHub release
+  with the `.vsix`. Azure DevOps no longer issues the `VSCE_PAT` the publish step
+  expects, so until #13 (Entra ID publishing) the owner uploads that `.vsix` at
+  https://marketplace.visualstudio.com/manage.
