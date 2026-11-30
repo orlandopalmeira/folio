@@ -1,14 +1,27 @@
+/** Longest slug Folio generates, so branch names stay readable and valid everywhere. */
+export const MAX_SLUG_LENGTH = 60;
+
 /**
  * Turns a human title ("Taxas de Dezembro!") into a safe branch name
- * ("taxas-de-dezembro"): lowercase, no accents, words separated by dashes.
+ * ("taxas-de-dezembro"): lowercase, words separated by dashes. Accents on
+ * Latin letters are dropped ("é" → "e"); letters of other scripts are kept
+ * ("Отчёт за май" → "отчёт-за-май"), so every title with letters gives a name.
  */
 export function slugify(title: string): string {
-  return title
+  const slug = title
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    // Drop combining marks after a Latin letter only (é → e); in other scripts
+    // they're part of the letter (й, ё…), so they're recombined below.
+    .replace(/([A-Za-z])[\u0300-\u036f]+/g, "$1")
+    .normalize("NFC")
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-+|-+$/g, "");
+  if (slug.length <= MAX_SLUG_LENGTH) return slug;
+  // Cut at a word boundary when there is one reasonably close.
+  const cut = slug.slice(0, MAX_SLUG_LENGTH);
+  const dash = cut.lastIndexOf("-");
+  return (dash > MAX_SLUG_LENGTH / 2 ? cut.slice(0, dash) : cut).replace(/-+$/, "");
 }
 
 export function buildBranchName(title: string, prefix = ""): string {

@@ -23,6 +23,11 @@ export interface GitRunOptions {
    * every byte it doesn't understand.
    */
   binary?: boolean;
+  /**
+   * Stop waiting after this many milliseconds: the command is killed and the
+   * result has exit code -1 and a "timed out" message.
+   */
+  timeoutMs?: number;
   /** Extra environment variables for this command (e.g. GIT_INDEX_FILE). */
   env?: Readonly<Record<string, string>>;
 }

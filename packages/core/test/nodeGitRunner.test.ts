@@ -28,4 +28,13 @@ describe("NodeGitRunner", () => {
     const result = await git.run(["not-a-command"], { allowFailure: true });
     expect(result.exitCode).not.toBe(0);
   });
+
+  it("stops a command that takes longer than its time limit", async () => {
+    const runner = new NodeGitRunner(process.cwd());
+    const start = Date.now();
+    const result = await runner.run(["-c", "alias.wait=!sleep 10", "wait"], { allowFailure: true, timeoutMs: 300 });
+    expect(Date.now() - start).toBeLessThan(5000);
+    expect(result.exitCode).toBe(-1);
+    expect(result.stderr).toContain("timed out");
+  });
 });

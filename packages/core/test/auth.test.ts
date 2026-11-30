@@ -5,6 +5,7 @@ import {
   githubAuthEnv,
   githubRemoteKind,
   isHttpsAuthFailure,
+  isNetworkFailure,
   isSshFailure,
   type GitResult,
   type GitRunOptions,
@@ -126,5 +127,32 @@ describe("SignedInGitRunner", () => {
     const git = new FakeGit("/tmp/remote.git", [ok]);
     await new SignedInGitRunner(git, async () => "tok").run(["fetch"]);
     expect(git.calls[0]!.env).toBeUndefined();
+  });
+
+  it("tells a network failure apart from a refused SSH key, and only retries the latter", async () => {
+    const offline = {
+      stdout: "",
+      stderr: "ssh: Could not resolve hostname github.com: Temporary failure in name resolution\nfatal: Could not read from remote repository.",
+      exitCode: 128,
+    };
+    expect(isNetworkFailure(offline.stderr)).toBe(true);
+    expect(isSshFailure(offline.stderr)).toBe(false);
+
+    const git = new FakeGit("git@github.com:o/r.git", [offline]);
+    const result = await new SignedInGitRunner(git, async () => "tok").run(["fetch"], { allowFailure: true });
+    expect(result.exitCode).toBe(128);
+    expect(git.calls).toHaveLength(1);
+  });
+
+  it("gives network commands a time limit", async () => {
+    const seen: GitRunOptions[] = [];
+    const git: GitRunner = {
+      run: async (args, options = {}) => {
+        if (args[0] !== "remote") seen.push(options);
+        return { stdout: args[0] === "remote" ? "/tmp/x.git\n" : "", stderr: "", exitCode: 0 };
+      },
+    };
+    await new SignedInGitRunner(git, async () => undefined).run(["fetch"]);
+    expect(seen[0]!.timeoutMs).toBeGreaterThan(0);
   });
 });

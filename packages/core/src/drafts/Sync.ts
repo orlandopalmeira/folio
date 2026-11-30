@@ -10,6 +10,11 @@ export interface SyncStatus {
   behind: number;
   /** Versions in this draft that aren't published yet. */
   ahead: number;
+  /**
+   * Versions someone else added to this draft on GitHub (a reviewer's
+   * suggestion, the same person on another computer) that this copy lacks.
+   */
+  draftChanged: number;
 }
 
 export type SyncResult =
@@ -28,7 +33,9 @@ export type SyncErrorCode =
   | "no-draft"
   | "unsaved-changes"
   | "operation-in-progress"
-  | "would-overwrite";
+  | "would-overwrite"
+  | "busy"
+  | "failed";
 
 export class SyncError extends Error {
   constructor(
@@ -74,7 +81,9 @@ export class Sync {
     );
     if (result.exitCode !== 0) return null;
     const [ahead = 0, behind = 0] = result.stdout.trim().split(/\s+/).map(Number);
-    return { published, ahead, behind };
+    const branch = await this.repo.currentBranch();
+    const draftChanged = branch && branch !== published ? await this.changedOnGitHub(branch) : 0;
+    return { published, ahead, behind, draftChanged };
   }
 
   async sync(): Promise<SyncResult> {
@@ -87,11 +96,11 @@ export class Sync {
     if (!(await this.fetch())) {
       throw new SyncError("offline", "Couldn't reach GitHub. Check your connection and try again.");
     }
-    const status = await this.status();
+    let status = await this.status();
     if (!status) {
       throw new SyncError("no-published-version", "Couldn't find the published version on GitHub.");
     }
-    if (status.behind === 0) return { kind: "up-to-date" };
+    if (status.behind === 0 && status.draftChanged === 0) return { kind: "up-to-date" };
 
     const upstream = `${this.remote}/${status.published}`;
     if (branch === status.published) {
@@ -101,8 +110,7 @@ export class Sync {
           "Your copy of the published version has versions that were never published. Create a draft with them first.",
         );
       }
-      const replaced = await this.repo.ignoredFilesReplacedBy(upstream);
-      if (replaced.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(replaced));
+      await this.refuseToReplaceIgnored(upstream);
       return this.fastForward(upstream);
     }
 
@@ -110,15 +118,36 @@ export class Sync {
       throw new SyncError("unsaved-changes", "Save your changes as a version first, then sync.");
     }
 
-    const overwritten = await this.repo.ignoredFilesReplacedBy(upstream);
-    if (overwritten.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(overwritten));
+    let safetyPoint: SafetyPoint | null = null;
 
-    const safetyPoint = await this.safety.create("before-sync");
-    const rebase = await this.git.run(["rebase", "--no-autostash", upstream], {
+    // First bring in what others added to this same draft on GitHub, so the
+    // pull request can be updated afterwards.
+    if (status.draftChanged > 0) {
+      const draftUpstream = `${this.remote}/${branch}`;
+      await this.refuseToReplaceIgnored(draftUpstream);
+      safetyPoint = await this.safety.create("before-sync");
+      const outcome = await this.rebaseOnto(draftUpstream, branch, safetyPoint);
+      if (outcome) return outcome;
+      status = (await this.status()) ?? status;
+      if (status.behind === 0) return { kind: "synced", safetyPoint };
+    }
+
+    await this.refuseToReplaceIgnored(upstream);
+    safetyPoint = await this.safety.create("before-sync");
+    return (await this.rebaseOnto(upstream, status.published, safetyPoint)) ?? { kind: "synced", safetyPoint };
+  }
+
+  /**
+   * Rebases the draft onto `onto`. Returns null when that worked, a conflict
+   * plan when versions clash (after putting everything back), and throws when
+   * git failed for another reason (a lock, a hook…), also after undoing.
+   */
+  private async rebaseOnto(onto: string, label: string, safetyPoint: SafetyPoint): Promise<SyncResult | null> {
+    const rebase = await this.git.run(["rebase", "--no-autostash", onto], {
       allowFailure: true,
       env: { GIT_SEQUENCE_EDITOR: "true" },
     });
-    if (rebase.exitCode === 0) return { kind: "synced", safetyPoint };
+    if (rebase.exitCode === 0) return null;
 
     // Note what clashed, then put everything back as it was.
     const conflicted = await this.git.run(["diff", "--name-only", "-z", "--diff-filter=U"], {
@@ -130,8 +159,42 @@ export class Sync {
       await this.safety.restore(safetyPoint).catch(() => undefined);
     }
     const files = conflicted.stdout.split("\0").filter((file) => file.length > 0);
-    const plan = await new Combine(this.git, this.safety).plan(upstream, status.published);
+    if (files.length === 0) {
+      // Not a clash: git itself couldn't run the update.
+      if (/index\.lock|\.lock': File exists|Another git process/i.test(rebase.stderr)) {
+        throw new SyncError(
+          "busy",
+          "Another program is using this folder right now (often VS Code's own Git features). Nothing was changed. Try again in a moment.",
+        );
+      }
+      const detail = rebase.stderr.trim().split("\n").find((line) => line.trim()) ?? "";
+      throw new SyncError("failed", `Folio couldn't bring in the latest changes. Nothing was changed. (${detail})`);
+    }
+    const plan = await new Combine(this.git, this.safety).plan(onto, label);
     return { kind: "conflict", files, safetyPoint, plan };
+  }
+
+  /**
+   * Versions on GitHub's copy of this draft that this copy never had. Versions
+   * this copy replaced itself (after a sync or a combine) are in the branch's
+   * own history, so they don't count: only someone else's additions do.
+   */
+  private async changedOnGitHub(branch: string): Promise<number> {
+    const remoteRef = `refs/remotes/${this.remote}/${branch}`;
+    const exists = await this.git.run(["rev-parse", "--quiet", "--verify", remoteRef], { allowFailure: true });
+    if (exists.exitCode !== 0) return 0;
+    const history = await this.git.run(["reflog", "show", "--format=%H", `refs/heads/${branch}`], {
+      allowFailure: true,
+    });
+    const known = history.stdout.split("\n").filter((sha) => /^[0-9a-f]{40,64}$/.test(sha));
+    const input = [remoteRef, "^HEAD", ...known.map((sha) => `^${sha}`)].join("\n") + "\n";
+    const count = await this.git.run(["rev-list", "--count", "--stdin"], { input, allowFailure: true });
+    return count.exitCode === 0 ? Number(count.stdout.trim()) : 0;
+  }
+
+  private async refuseToReplaceIgnored(target: string): Promise<void> {
+    const replaced = await this.repo.ignoredFilesReplacedBy(target);
+    if (replaced.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(replaced));
   }
 
   /**

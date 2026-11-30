@@ -101,18 +101,27 @@ describe("Drafts", () => {
       expect(await repo.currentBranch()).toBe("main");
     });
 
-    it("refuses a name that already exists locally", async () => {
+    it("numbers a name that already exists locally (e.g. last month's draft)", async () => {
       await sandbox.git(dir, "branch", "december-fees");
-      await expectDraftError(drafts.create("December fees"), "draft-exists");
+      expect((await drafts.create("December fees")).branch).toBe("december-fees-2");
+      expect(await repo.currentBranch()).toBe("december-fees-2");
     });
 
-    it("refuses a name a colleague already published", async () => {
+    it("numbers a name a colleague already published", async () => {
       const rui = await sandbox.clone("rui");
       await sandbox.git(rui, "switch", "-c", "december-fees");
       await sandbox.git(rui, "push", "origin", "december-fees");
+      await sandbox.git(dir, "branch", "december-fees-2");
 
-      await expectDraftError(drafts.create("December fees"), "draft-exists");
-      expect(await repo.currentBranch()).toBe("main");
+      expect((await drafts.create("December fees")).branch).toBe("december-fees-3");
+    });
+
+    it("accepts titles in any script and keeps long names short", async () => {
+      expect((await drafts.create("Отчёт за май", { prefix: "feature/" })).branch).toBe("feature/отчёт-за-май");
+      await sandbox.git(dir, "switch", "main");
+      const long = await drafts.create("Quarterly review of every fee ".repeat(12));
+      expect(long.branch.length).toBeLessThanOrEqual(60);
+      expect(long.branch).toMatch(/^quarterly-review-of-every-fee/);
     });
   });
 

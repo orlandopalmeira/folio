@@ -20,8 +20,10 @@ export type FolioState =
       operationInProgress: boolean;
       /** Prefix new drafts get, from the user's settings (e.g. "feature/"). */
       branchPrefix: string;
-      /** Comparison with the published version, as of the last fetch. */
-      sync: { published: string; ahead: number; behind: number } | null;
+      /** Comparison with the published version (and GitHub's copy of the draft), as of the last fetch. */
+      sync: { published: string; ahead: number; behind: number; draftChanged: number } | null;
+      /** Current commit, so a pending combine plan can be dropped when it no longer applies. */
+      head: string | null;
       /** True when the last attempt to reach GitHub failed. */
       offline: boolean;
       /** True when GitHub refused the connection for lack of a sign-in. */
@@ -42,7 +44,8 @@ export type Operation =
   | "combine"
   | "open-pr-form"
   | "create-pr"
-  | "send-draft";
+  | "send-draft"
+  | "abort";
 
 /** What the "Create pull request" form starts with. */
 export interface PullRequestForm {
@@ -80,6 +83,8 @@ export type WebviewToHost =
   | { type: "cancel-combine" }
   | { type: "open-pr-form" }
   | { type: "sign-in" }
+  /** Undo a rebase/merge left half-done (by another tool or a crash). */
+  | { type: "abort-operation" }
   | { type: "create-pr"; title: string; body: string; reviewers: string[]; combine: boolean }
   /** Sends new versions to an existing pull request. */
   | { type: "send-draft" }

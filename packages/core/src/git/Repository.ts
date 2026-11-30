@@ -82,17 +82,66 @@ export class Repository {
     return ignored.stdout.split("\0").filter((p) => p.length > 0);
   }
 
-  /** The remote's default branch (e.g. "main"), as known locally. */
+  /**
+   * The remote's default branch (e.g. "main"), as known locally. Falls back to
+   * `main`/`master` when `origin/HEAD` is missing or points to a branch that no
+   * longer exists, so the published version is never mistaken for a draft.
+   */
   async defaultBranch(remote = "origin"): Promise<string | null> {
     const result = await this.git.run(
       ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`],
       { allowFailure: true },
     );
-    if (result.exitCode !== 0) return null;
-    const ref = result.stdout.trim();
-    return ref.startsWith(`${remote}/`) ? ref.slice(remote.length + 1) : ref;
+    const ref = result.exitCode === 0 ? result.stdout.trim() : "";
+    const named = ref.startsWith(`${remote}/`) ? ref.slice(remote.length + 1) : ref;
+    for (const candidate of [named, "main", "master"]) {
+      if (candidate && (await this.refExists(`refs/remotes/${remote}/${candidate}`))) return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * Cancels a rebase, merge, cherry-pick or revert left half-done (by another
+   * tool, or a crash), putting the branch and files back as they were before
+   * it started. Returns false when there was nothing to cancel.
+   */
+  async abortOperation(): Promise<boolean> {
+    if (await this.isRebaseInProgress()) {
+      const rebase = await this.git.run(["rebase", "--abort"], { allowFailure: true });
+      if (rebase.exitCode === 0) return true;
+      await this.git.run(["am", "--abort"]);
+      return true;
+    }
+    for (const [ref, command] of [
+      ["MERGE_HEAD", "merge"],
+      ["CHERRY_PICK_HEAD", "cherry-pick"],
+      ["REVERT_HEAD", "revert"],
+    ] as const) {
+      if (await this.refExists(ref)) {
+        await this.git.run([command, "--abort"]);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Installed git version as [major, minor, patch]. */
+  async gitVersion(): Promise<[number, number, number]> {
+    const out = (await this.git.run(["--version"])).stdout;
+    const [major = 0, minor = 0, patch = 0] = (/(\d+)\.(\d+)(?:\.(\d+))?/.exec(out) ?? [])
+      .slice(1)
+      .map((n) => Number(n ?? 0));
+    return [major, minor, patch];
+  }
+
+  private async refExists(ref: string): Promise<boolean> {
+    const result = await this.git.run(["rev-parse", "--quiet", "--verify", ref], { allowFailure: true });
+    return result.exitCode === 0;
   }
 }
+
+/** The oldest git Folio works with (`merge-tree --write-tree`). */
+export const MINIMUM_GIT_VERSION: readonly [number, number] = [2, 38];
 
 /** Parses `git status --porcelain=v1 -z` into a list of paths. */
 export function parsePorcelainZ(output: string): string[] {

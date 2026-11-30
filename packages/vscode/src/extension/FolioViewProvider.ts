@@ -7,12 +7,15 @@ import {
   Drafts,
   GitCommandError,
   GitHubError,
+  MINIMUM_GIT_VERSION,
   Publish,
   PublishError,
   Repository,
+  SafetyPoints,
   SignedInGitRunner,
   Sync,
   isHttpsAuthFailure,
+  isNetworkFailure,
   isSshFailure,
   SyncError,
   type CombinePlan,
@@ -36,6 +39,10 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   private readonly github = new GitHubAccess();
   /** Last known pull request, and the branch it belongs to. */
   private pullRequest: { branch: string; pr: PullRequest | null } | null = null;
+  /** Operations run one at a time: git can't do two things in one repository at once. */
+  private queue: Promise<unknown> = Promise.resolve();
+  /** The background check in progress, shared by anyone who asks for one meanwhile. */
+  private fetching: Promise<void> | null = null;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
@@ -58,6 +65,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     if (state.kind === "ready") {
       const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
       state.pullRequest = known;
+      // A plan is only valid for the draft it was made for: if the user switched
+      // branches or saved a version outside Folio, drop it rather than fail at Finish.
+      if (this.plan && this.plan.head !== state.head) this.setPlan(null);
     }
     this.post({ type: "state", state });
   }
@@ -73,7 +83,12 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         return this.fetch();
       case "create-draft":
         return this.run("create-draft", async (git) => {
-          await new Drafts(git).create(message.title, { prefix: branchPrefix() });
+          const draft = await new Drafts(git).create(message.title, { prefix: branchPrefix() });
+          const notes: string[] = [];
+          if (!draft.fromLatest) {
+            notes.push("It starts from your copy, which may not have the latest published changes: use \"Get latest changes\" when you can.");
+          }
+          return notes.length > 0 ? `Draft "${draft.branch}" created. ${notes.join(" ")}` : undefined;
         });
       case "save-version":
         return this.run("save-version", async (git) => {
@@ -98,6 +113,16 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       }
       case "sign-in":
         return this.signIn();
+      case "abort-operation":
+        return this.run(
+          "abort",
+          async (git) => {
+            // Keep a copy of the half-done state too, just in case.
+            await new SafetyPoints(git).create("before-discard").catch(() => undefined);
+            await new Repository(git).abortOperation();
+          },
+          "Undone. Your files are back as they were before that update started.",
+        );
       case "open-pr-form":
         return this.openPullRequestForm();
       case "create-pr":
@@ -140,9 +165,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         }
         return;
       case "open-file": {
-        const folder = vscode.workspace.workspaceFolders?.[0];
-        if (!folder) return;
-        await vscode.window.showTextDocument(vscode.Uri.joinPath(folder.uri, message.path), {
+        const root = await this.root().catch(() => null);
+        if (!root) return;
+        await vscode.window.showTextDocument(vscode.Uri.joinPath(vscode.Uri.file(root), message.path), {
           preview: true,
         });
         return;
@@ -155,14 +180,22 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
    * panel can say whether the draft is up to date. Never changes any file.
    */
   async fetch(minInterval = 0): Promise<void> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder || Date.now() - this.lastFetch < minInterval) return;
-    this.lastFetch = Date.now();
-    const git = this.git(folder);
-    const result = await git.run(["fetch", "--quiet", "--prune", "origin"], { allowFailure: true });
-    this.needsSignIn = result.exitCode !== 0 && (isHttpsAuthFailure(result.stderr) || isSshFailure(result.stderr));
-    this.offline = result.exitCode !== 0 && !this.needsSignIn;
-    if (result.exitCode === 0) await this.loadPullRequest(git, false).catch(() => undefined);
+    if (this.fetching) return this.fetching;
+    if (Date.now() - this.lastFetch < minInterval) return;
+    this.fetching = this.exclusive(async () => {
+      const git = await this.git().catch(() => null);
+      if (!git) return;
+      this.lastFetch = Date.now();
+      const result = await git.run(["fetch", "--quiet", "--prune", "origin"], { allowFailure: true });
+      const failed = result.exitCode !== 0;
+      this.needsSignIn =
+        failed && !isNetworkFailure(result.stderr) && (isHttpsAuthFailure(result.stderr) || isSshFailure(result.stderr));
+      this.offline = failed && !this.needsSignIn;
+      if (!failed) await this.loadPullRequest(git, false).catch(() => undefined);
+    }).finally(() => {
+      this.fetching = null;
+    });
+    await this.fetching;
     await this.refresh();
   }
 
@@ -182,10 +215,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 
   private async openPullRequestForm(): Promise<void> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) return;
-    const git = this.git(folder);
     try {
+      const git = await this.git();
       const remote = await this.github.remote(git);
       if (!remote) throw new Error("This folder isn't connected to a GitHub repository.");
       const client = await this.github.client(true);
@@ -205,10 +236,9 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 
   private async sync(): Promise<void> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) return;
     try {
-      const result = await new Sync(this.git(folder)).sync();
+      const git = await this.git();
+      const result = await this.exclusive(() => new Sync(git).sync());
       this.offline = false;
       this.needsSignIn = false;
       this.lastFetch = Date.now();
@@ -217,7 +247,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         this.setPlan(result.plan);
         this.post({ type: "operation-result", operation: "sync", ok: true });
       } else {
-        const notice = result.kind === "up-to-date" ? "Already up to date." : "Synced with the published version.";
+        const notice = result.kind === "up-to-date" ? "Already up to date." : "Your draft now has the latest changes.";
         this.post({ type: "operation-result", operation: "sync", ok: true, notice });
       }
     } catch (error) {
@@ -237,26 +267,46 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: "combine-plan", plan });
   }
 
-  /** Runs an operation, reports how it went to the webview, then refreshes. */
+  /**
+   * Runs an operation (one at a time), reports how it went to the webview,
+   * then refreshes. The action may return a notice that replaces the default.
+   */
   private async run(
     operation: Operation,
-    action: (git: GitRunner) => Promise<void>,
+    action: (git: GitRunner) => Promise<string | void>,
     notice?: string,
   ) {
-    const folder = vscode.workspace.workspaceFolders?.[0];
     try {
-      if (!folder) throw new Error("Open the folder of a project first.");
-      await action(this.git(folder));
-      this.post({ type: "operation-result", operation, ok: true, ...(notice ? { notice } : {}) });
+      const git = await this.git();
+      const custom = await this.exclusive(() => action(git));
+      const text = custom || notice;
+      this.post({ type: "operation-result", operation, ok: true, ...(text ? { notice: text } : {}) });
     } catch (error) {
       this.post({ type: "operation-result", operation, ok: false, error: describeError(error) });
     }
     await this.refresh();
   }
 
-  /** Git for the open folder, signed in to GitHub for network commands. */
-  private git(folder: vscode.WorkspaceFolder): GitRunner {
-    return new SignedInGitRunner(new NodeGitRunner(folder.uri.fsPath), this.github.token);
+  /** Runs `task` after every operation already queued, and before any queued later. */
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(task, task);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  /**
+   * The repository's top folder. The user may have opened a sub-folder of it;
+   * git paths (changed files, safety points) are relative to the top.
+   */
+  private async root(): Promise<string> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) throw new Error("Open the folder of a project first.");
+    return repositoryRoot(folder.uri.fsPath);
+  }
+
+  /** Git for the repository, signed in to GitHub for network commands. */
+  private async git(): Promise<GitRunner> {
+    return new SignedInGitRunner(new NodeGitRunner(await this.root()), this.github.token);
   }
 
   private post(message: HostToWebview): void {
@@ -268,22 +318,27 @@ async function readState(offline: boolean, needsSignIn: boolean): Promise<FolioS
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return { kind: "no-folder" };
 
-  const git = new NodeGitRunner(folder.uri.fsPath);
-  const inside = await git.run(["rev-parse", "--is-inside-work-tree"], { allowFailure: true });
-  if (inside.exitCode !== 0) return { kind: "not-a-repository" };
-
   try {
+    const probe = new NodeGitRunner(folder.uri.fsPath);
+    const problem = await checkGit(probe);
+    if (problem) return problem;
+    const inside = await probe.run(["rev-parse", "--is-inside-work-tree"], { allowFailure: true });
+    if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") return { kind: "not-a-repository" };
+
+    const root = await repositoryRoot(folder.uri.fsPath);
+    const git = new NodeGitRunner(root);
     const repo = new Repository(git);
-    const [status, defaultBranch, sync, draft, remote] = await Promise.all([
+    const [status, defaultBranch, sync, draft, remote, head] = await Promise.all([
       repo.status(),
       repo.defaultBranch(),
       new Sync(git).status(),
       new Publish(git).info(),
       new GitHubAccess().remote(git),
+      git.run(["rev-parse", "--verify", "--quiet", "HEAD"], { allowFailure: true }),
     ]);
     return {
       kind: "ready",
-      repositoryName: basename(folder.uri.fsPath),
+      repositoryName: basename(root),
       defaultBranch,
       branchPrefix: branchPrefix(),
       sync,
@@ -292,11 +347,49 @@ async function readState(offline: boolean, needsSignIn: boolean): Promise<FolioS
       draft,
       githubRepo: remote ? `${remote.repo.owner}/${remote.repo.repo}` : null,
       pullRequest: null,
+      head: head.stdout.trim() || null,
       ...status,
     };
   } catch (error) {
-    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    return { kind: "error", message: describeError(error) };
   }
+}
+
+const roots = new Map<string, string>();
+
+/** The top folder of the repository containing `folder` (cached). */
+async function repositoryRoot(folder: string): Promise<string> {
+  const known = roots.get(folder);
+  if (known) return known;
+  const result = await new NodeGitRunner(folder).run(["rev-parse", "--show-toplevel"]);
+  const root = result.stdout.trim();
+  roots.set(folder, root);
+  return root;
+}
+
+let gitChecked: FolioState | null | undefined;
+
+/** Folio needs git, recent enough for in-memory merges. Checked once. */
+async function checkGit(git: NodeGitRunner): Promise<FolioState | null> {
+  if (gitChecked !== undefined) return gitChecked;
+  try {
+    const [major, minor, patch] = await new Repository(git).gitVersion();
+    const [needMajor, needMinor] = MINIMUM_GIT_VERSION;
+    gitChecked =
+      major > needMajor || (major === needMajor && minor >= needMinor)
+        ? null
+        : {
+            kind: "error",
+            message: `Folio needs Git ${needMajor}.${needMinor} or newer, and this computer has ${major}.${minor}.${patch}. Ask your IT team to update Git.`,
+          };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    gitChecked = {
+      kind: "error",
+      message: "Folio needs Git, which isn't installed on this computer (or VS Code can't find it). Install it from git-scm.com, then reload VS Code.",
+    };
+  }
+  return gitChecked;
 }
 
 function branchPrefix(): string {

@@ -59,7 +59,7 @@ export class Drafts {
     if (slugify(title).length === 0) {
       throw new DraftError("empty-title", "Give the draft a name with at least one letter or number.");
     }
-    const branch = buildBranchName(title, prefix);
+    let branch = buildBranchName(title, prefix);
     if (validateBranchName(branch) !== null) {
       throw new DraftError("invalid-name", `"${branch}" can't be used as a draft name.`);
     }
@@ -70,12 +70,16 @@ export class Drafts {
     // Best effort: offline or without credentials we still create the draft.
     await this.git.run(["fetch", "--quiet", remote], { allowFailure: true });
 
-    if (
-      (await this.refExists(`refs/heads/${branch}`)) ||
-      (await this.refExists(`refs/remotes/${remote}/${branch}`))
-    ) {
-      throw new DraftError("draft-exists", `A draft called "${branch}" already exists.`);
+    // A name already used (often last month's draft, merged long ago) gets a
+    // number instead of a dead end: "december-fees-2".
+    const taken = async (name: string) =>
+      (await this.refExists(`refs/heads/${name}`)) || (await this.refExists(`refs/remotes/${remote}/${name}`));
+    let candidate = branch;
+    for (let n = 2; await taken(candidate); n++) {
+      if (n > 99) throw new DraftError("draft-exists", `A draft called "${branch}" already exists.`);
+      candidate = `${branch}-${n}`;
     }
+    branch = candidate;
 
     // Start from the latest published version when possible. `git switch`
     // refuses (and changes nothing) if unsaved changes would be overwritten.

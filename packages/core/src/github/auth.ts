@@ -1,5 +1,8 @@
 import { GitCommandError, type GitResult, type GitRunOptions, type GitRunner } from "../git/GitRunner.js";
 
+/** How long a network command may take before Folio gives up on it. */
+export const NETWORK_TIMEOUT_MS = 120_000;
+
 /** Git commands that talk to the remote. */
 const NETWORK_COMMANDS = new Set(["fetch", "push", "pull", "ls-remote"]);
 
@@ -12,9 +15,21 @@ export function githubRemoteKind(url: string): RemoteKind {
   return "other";
 }
 
-/** True when git failed because SSH couldn't authenticate or connect. */
+/** True when git couldn't reach the server at all (no network, DNS, timeout). */
+export function isNetworkFailure(stderr: string): boolean {
+  return /Could not resolve host|Could not resolve hostname|Temporary failure in name resolution|ssh: connect to host|Connection (timed out|refused|reset)|Network is unreachable|No route to host|Failed to connect|Operation timed out|unable to access .*: (Could not|Failed|Operation)|folio: timed out/i.test(
+    stderr,
+  );
+}
+
+/**
+ * True when GitHub refused the SSH key (as opposed to the network failing).
+ * Git prints "Could not read from remote repository" after any SSH failure, so
+ * it only counts when nothing points at the network.
+ */
 export function isSshFailure(stderr: string): boolean {
-  return /Permission denied \(publickey|Host key verification failed|Could not read from remote repository|ssh: connect to host|Connection (closed|refused|timed out)|read_passphrase|no such identity/i.test(
+  if (isNetworkFailure(stderr)) return false;
+  return /Permission denied \(publickey|Host key verification failed|Could not read from remote repository|read_passphrase|no such identity/i.test(
     stderr,
   );
 }
@@ -75,8 +90,10 @@ export class SignedInGitRunner implements GitRunner {
     private readonly remoteName = "origin",
   ) {}
 
-  async run(args: readonly string[], options: GitRunOptions = {}): Promise<GitResult> {
-    if (!NETWORK_COMMANDS.has(args[0] ?? "")) return this.inner.run(args, options);
+  async run(args: readonly string[], rawOptions: GitRunOptions = {}): Promise<GitResult> {
+    if (!NETWORK_COMMANDS.has(args[0] ?? "")) return this.inner.run(args, rawOptions);
+    // A stalled connection must never hang Folio: give up and report "offline".
+    const options: GitRunOptions = { timeoutMs: NETWORK_TIMEOUT_MS, ...rawOptions };
 
     const kind = await this.remoteKind();
     if (kind === "https") {

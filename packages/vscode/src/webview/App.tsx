@@ -84,13 +84,7 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
         <SyncBadge state={state} />
       </header>
 
-      {state.operationInProgress && (
-        <Message
-          tone="warning"
-          title="An update was interrupted"
-          body="Your files are safe. Folio will soon be able to finish or undo this for you."
-        />
-      )}
+      {state.operationInProgress && <InterruptedUpdate result={result} />}
 
       <Card>
         <p className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -140,6 +134,35 @@ function ReadyView({ state, result, plan, prForm, closePrForm }: ViewProps & { s
   );
 }
 
+/** A rebase or merge left half-done (another tool, a crash): offer the way back. */
+function InterruptedUpdate({ result }: { result: OperationResult | null }) {
+  const op = useOperation("abort", result, () => undefined);
+  return (
+    <Card>
+      <p className="font-medium text-warning">An update was interrupted</p>
+      <p className="text-muted-foreground">
+        Some files may show both versions mixed together. Undo it to put your files back exactly as they
+        were before it started. A safety copy is kept either way.
+      </p>
+      <Button
+        width="full"
+        disabled={op.busy}
+        onClick={() => {
+          op.start();
+          vscode.postMessage({ type: "abort-operation" });
+        }}
+      >
+        {op.busy ? "Undoing…" : "Undo the interrupted update"}
+      </Button>
+      {op.error && (
+        <p role="alert" className="text-danger">
+          {op.error}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 function SyncBadge({ state }: { state: ReadyState }) {
   if (state.needsSignIn) {
     return (
@@ -160,7 +183,10 @@ function SyncBadge({ state }: { state: ReadyState }) {
     );
   }
   if (!state.sync) return null;
-  const { behind } = state.sync;
+  const { behind, draftChanged } = state.sync;
+  if (behind === 0 && draftChanged > 0) {
+    return <span className="text-xs text-warning shrink-0">● Your draft changed on GitHub</span>;
+  }
   if (behind === 0) return <span className="text-xs text-success shrink-0">● Up to date</span>;
   return (
     <span className="text-xs text-warning shrink-0">
@@ -193,19 +219,22 @@ function SyncAction({
   }, [result]);
 
   const behind = state.sync?.behind ?? 0;
+  const draftChanged = onPublished ? 0 : (state.sync?.draftChanged ?? 0);
   const unsaved = state.changedFiles.length > 0;
   const blocked = !onPublished && unsaved;
 
-  if (behind === 0 && !op.error && !notice) return null;
+  if (behind === 0 && draftChanged === 0 && !op.error && !notice) return null;
 
   return (
     <Card>
-      {behind > 0 && (
+      {(behind > 0 || draftChanged > 0) && (
         <>
           <p>
             {onPublished
               ? "Others published changes since you last looked."
-              : "Others published changes. Bring them into your draft to stay up to date."}
+              : behind > 0
+                ? "Others published changes. Bring them into your draft to stay up to date."
+                : "Someone added changes to this draft on GitHub (for example a reviewer's suggestion). Bring them in before updating the pull request."}
           </p>
           <Button
             width="full"

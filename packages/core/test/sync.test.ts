@@ -1,7 +1,7 @@
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Drafts, Repository, SafetyPoints, Sync, SyncError } from "../src/index.js";
+import { Drafts, Publish, Repository, SafetyPoints, Sync, SyncError } from "../src/index.js";
 import { NodeGitRunner } from "../src/node/index.js";
 import { Sandbox } from "./helpers/sandbox.js";
 
@@ -58,9 +58,9 @@ describe("Sync", () => {
       await ruiPublishes("fees.csv", "currency,fee\nEUR,2.0\n");
       await ruiPublishes("rates.csv", "x\n");
 
-      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 0 });
+      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 0, draftChanged: 0 });
       await sync.fetch();
-      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 2 });
+      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 2, draftChanged: 0 });
     });
   });
 
@@ -83,7 +83,7 @@ describe("Sync", () => {
       expect(result.kind).toBe("synced");
       expect(await read("fees.csv")).toBe("currency,fee\nEUR,2.0\n");
       expect(await read("limits.json")).toBe("{}\n");
-      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 0 });
+      expect(await sync.status()).toEqual({ published: "main", ahead: 1, behind: 0, draftChanged: 0 });
       expect(await repo.currentBranch()).toBe("december-fees");
     });
 
@@ -162,6 +162,72 @@ describe("Sync", () => {
       await ruiPublishes("fees.csv", "currency,fee\nEUR,2.0\n");
 
       await expectSyncError(sync.sync(), "unsaved-changes");
+      expect(await read("fees.csv")).toBe("currency,fee\nEUR,1.6\n");
+    });
+  });
+
+  describe("review regressions", () => {
+    it("brings in what a reviewer added to the draft on GitHub, so the pull request can be updated", async () => {
+      await anaSaves("limits.json", "{}\n");
+      await new Publish(git, safety).send();
+      // A reviewer commits a suggestion directly on the draft's branch.
+      const rita = await sandbox.clone("rita-suggestion");
+      await sandbox.git(rita, "switch", "december-fees");
+      await writeFile(join(rita, "fees.csv"), "currency,fee\nEUR,1.7\n");
+      await sandbox.git(rita, "commit", "-am", "Suggestion: EUR 1.7");
+      await sandbox.git(rita, "push", "origin", "december-fees");
+      await anaSaves("limits.json", '{"eur": 1}\n');
+
+      await sync.fetch();
+      expect(await sync.status()).toMatchObject({ behind: 0, draftChanged: 1 });
+      expect((await sync.sync()).kind).toBe("synced");
+
+      expect(await read("fees.csv")).toBe("currency,fee\nEUR,1.7\n");
+      expect(await read("limits.json")).toBe('{"eur": 1}\n');
+      await new Publish(git, safety).send(); // no longer refused
+      expect(await sync.status()).toMatchObject({ draftChanged: 0 });
+    });
+
+    it("doesn't mistake its own rewritten versions on GitHub for someone else's", async () => {
+      await anaSaves("limits.json", "{}\n");
+      await new Publish(git, safety).send();
+      await ruiPublishes("fees.csv", "currency,fee\nEUR,2.0\n");
+      expect((await sync.sync()).kind).toBe("synced"); // rebased: GitHub has the old version
+      expect(await sync.status()).toMatchObject({ draftChanged: 0 });
+    });
+
+    it("reports a locked repository as busy, not as a clash, and changes nothing", async () => {
+      await anaSaves("fees.csv", "currency,fee\nEUR,1.6\n");
+      await ruiPublishes("limits.json", "{}\n");
+      const before = await head();
+      await writeFile(join(dir, ".git", "index.lock"), "");
+
+      await expectSyncError(sync.sync(), "busy");
+      await rm(join(dir, ".git", "index.lock"));
+      expect(await head()).toBe(before);
+      expect(await repo.isOperationInProgress()).toBe(false);
+    });
+
+    it("finds the published version when origin/HEAD is missing", async () => {
+      await sandbox.git(dir, "remote", "set-head", "origin", "-d");
+      expect(await repo.defaultBranch()).toBe("main");
+      await sandbox.git(dir, "switch", "main");
+      await writeFile(join(dir, "fees.csv"), "currency,fee\nEUR,9\n");
+      await expect(new Drafts(git).saveVersion("sneaky")).rejects.toMatchObject({ code: "on-published-version" });
+    });
+
+    it("undoes an interrupted rebase left by a crash", async () => {
+      await anaSaves("fees.csv", "currency,fee\nEUR,1.6\n");
+      await ruiPublishes("fees.csv", "currency,fee\nEUR,2.0\n");
+      const before = await head();
+      await sandbox.git(dir, "fetch", "origin");
+      await git.run(["rebase", "origin/main"], { allowFailure: true });
+      expect(await repo.isOperationInProgress()).toBe(true);
+
+      expect(await repo.abortOperation()).toBe(true);
+      expect(await repo.isOperationInProgress()).toBe(false);
+      expect(await repo.currentBranch()).toBe("december-fees");
+      expect(await head()).toBe(before);
       expect(await read("fees.csv")).toBe("currency,fee\nEUR,1.6\n");
     });
   });
