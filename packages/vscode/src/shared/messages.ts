@@ -34,6 +34,8 @@ export type FolioState =
       offline: boolean;
       /** True when GitHub refused the connection for lack of a sign-in. */
       needsSignIn: boolean;
+      /** True when GitHub answered but this account can't see the repository. */
+      noAccess: boolean;
       /** The current draft's versions and what was sent; null on the published version. */
       draft: DraftInfo | null;
       /** "owner/repo" when the folder comes from github.com. */

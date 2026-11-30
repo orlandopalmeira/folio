@@ -20,6 +20,7 @@ import {
   isNetworkFailure,
   isSshFailure,
   SyncError,
+  fetchRemote,
   type CombinePlan,
   type GitRunner,
   type PullRequest,
@@ -35,6 +36,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   private offline = false;
   /** GitHub refused the connection: the user needs to sign in (or set up SSH). */
   private needsSignIn = false;
+  /** GitHub answered, but this account can't see the repository (or SSO blocks it). */
+  private noAccess = false;
   /** Choices waiting for the user after a sync with clashes. */
   private plan: CombinePlan | null = null;
   private lastFetch = 0;
@@ -45,6 +48,8 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   private queue: Promise<unknown> = Promise.resolve();
   /** The background check in progress, shared by anyone who asks for one meanwhile. */
   private fetching: Promise<void> | null = null;
+  /** A refresh waiting its turn, shared by every refresh asked for meanwhile. */
+  private refreshing: Promise<void> | null = null;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
@@ -66,17 +71,27 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  /**
+   * Reads the state in the queue, like any operation: read halfway through a
+   * sync, the rebase looked interrupted and the panel offered to undo it.
+   * Refreshes asked for while one waits (every file a sync touches) share it.
+   */
   async refresh(): Promise<void> {
     if (!this.view?.visible) return;
-    const state = await readState(this.offline, this.needsSignIn, this.lastFetch || null);
-    if (state.kind === "ready") {
-      const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
-      state.pullRequest = known;
-      // A plan is only valid for the draft it was made for: if the user switched
-      // branches or saved a version outside Folio, drop it rather than fail at Finish.
-      if (this.plan && this.plan.head !== state.head) this.setPlan(null);
-    }
-    this.post({ type: "state", state });
+    if (this.refreshing) return this.refreshing;
+    this.refreshing = this.exclusive(async () => {
+      this.refreshing = null;
+      const state = await readState(this.offline, this.needsSignIn, this.noAccess, this.lastFetch || null);
+      if (state.kind === "ready") {
+        const known = this.pullRequest?.branch === state.branch ? this.pullRequest.pr : null;
+        state.pullRequest = known;
+        // A plan is only valid for the draft it was made for: if the user switched
+        // branches or saved a version outside Folio, drop it rather than fail at Finish.
+        if (this.plan && this.plan.head !== state.head) this.setPlan(null);
+      }
+      this.post({ type: "state", state });
+    });
+    return this.refreshing;
   }
 
   private async handle(message: WebviewToHost): Promise<void> {
@@ -225,11 +240,15 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       const git = await this.git().catch(() => null);
       if (!git) return;
       this.lastFetch = Date.now();
-      const result = await git.run(["fetch", "--quiet", "--prune", "origin"], { allowFailure: true });
+      const result = await fetchRemote(git);
       const failed = result.exitCode !== 0;
+      const reached = failed && !isNetworkFailure(result.stderr);
+      // GitHub answers "not found" (private repository) or 403 (SSO, blocked)
+      // when the account is signed in but can't see it: signing in again won't help.
+      this.noAccess = reached && isNoAccess(result.stderr);
       this.needsSignIn =
-        failed && !isNetworkFailure(result.stderr) && (isHttpsAuthFailure(result.stderr) || isSshFailure(result.stderr));
-      this.offline = failed && !this.needsSignIn;
+        reached && !this.noAccess && (isHttpsAuthFailure(result.stderr) || isSshFailure(result.stderr));
+      this.offline = failed && !this.needsSignIn && !this.noAccess;
       if (!failed) await this.loadPullRequest(git, false).catch(() => undefined);
     }).finally(() => {
       this.fetching = null;
@@ -280,6 +299,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
       const result = await this.exclusive(() => new Sync(git).sync());
       this.offline = false;
       this.needsSignIn = false;
+      this.noAccess = false;
       this.lastFetch = Date.now();
       if (result.kind === "conflict") {
         // Nothing changed yet: the user answers the plan's questions first.
@@ -295,6 +315,7 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
         // Tell "can't reach GitHub" apart from "GitHub wants you to sign in".
         await this.fetch();
         if (this.needsSignIn) message = "GitHub needs you to sign in. Use \"Sign in to GitHub\" at the top.";
+        if (this.noAccess) message = NO_ACCESS;
       }
       this.post({ type: "operation-result", operation: "sync", ok: false, error: message });
     }
@@ -353,7 +374,19 @@ export class FolioViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-async function readState(offline: boolean, needsSignIn: boolean, lastChecked: number | null): Promise<FolioState> {
+const NO_ACCESS =
+  "Your GitHub account can't open this repository. Ask its owners for access, or sign in to VS Code with the account that has it.";
+
+function isNoAccess(stderr: string): boolean {
+  return /Repository not found|repository '.*' not found|returned error: 403|Permission to \S+ denied/i.test(stderr);
+}
+
+async function readState(
+  offline: boolean,
+  needsSignIn: boolean,
+  noAccess: boolean,
+  lastChecked: number | null,
+): Promise<FolioState> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) return { kind: "no-folder" };
 
@@ -362,6 +395,14 @@ async function readState(offline: boolean, needsSignIn: boolean, lastChecked: nu
     const problem = await checkGit(probe);
     if (problem) return problem;
     const inside = await probe.run(["rev-parse", "--is-inside-work-tree"], { allowFailure: true });
+    if (/dubious ownership/i.test(inside.stderr)) {
+      // A shared or network folder owned by another account: git refuses to work in it.
+      return {
+        kind: "error",
+        message:
+          "Git doesn't trust this folder because it belongs to another account on this computer (common for shared or network folders). Ask whoever helps you with Git to mark it as safe.",
+      };
+    }
     if (inside.exitCode !== 0 || inside.stdout.trim() !== "true") return { kind: "not-a-repository" };
 
     const root = await repositoryRoot(folder.uri.fsPath);
@@ -383,6 +424,7 @@ async function readState(offline: boolean, needsSignIn: boolean, lastChecked: nu
       sync,
       offline,
       needsSignIn,
+      noAccess,
       draft,
       githubRepo: remote ? `${remote.repo.owner}/${remote.repo.repo}` : null,
       pullRequest: null,
