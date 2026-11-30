@@ -60,8 +60,10 @@ approved, changes requested or published.
 ## Known limitations
 
 - GitHub only for now.
-- CSV and JSON files are combined value by value. Other files (YAML, Excel, images…)
-  get a whole-file choice when both sides changed them.
+- CSV and JSON files are combined value by value when they're saved as UTF-8 text.
+  Other files (YAML, Excel, images, or CSVs saved in another encoding, as some
+  Excel exports are) get a whole-file choice when both sides changed them, so
+  their bytes are never re-encoded.
 - A CSV file needs a column that identifies each row (like `id` or `currency`) to be
   combined row by row. Otherwise it gets a whole-file choice too.
 - JSON with comments, numbers beyond 15–16 significant digits, or lists without an

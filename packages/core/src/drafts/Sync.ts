@@ -1,7 +1,7 @@
 import type { GitRunner } from "../git/GitRunner.js";
 import { Repository } from "../git/Repository.js";
 import { SafetyPoints, type SafetyPoint } from "../safety/SafetyPoints.js";
-import { Combine, type CombinePlan } from "./Combine.js";
+import { Combine, wouldOverwriteMessage, type CombinePlan } from "./Combine.js";
 
 export interface SyncStatus {
   /** The published branch this draft is compared to, e.g. "main". */
@@ -27,7 +27,8 @@ export type SyncErrorCode =
   | "no-published-version"
   | "no-draft"
   | "unsaved-changes"
-  | "operation-in-progress";
+  | "operation-in-progress"
+  | "would-overwrite";
 
 export class SyncError extends Error {
   constructor(
@@ -100,12 +101,17 @@ export class Sync {
           "Your copy of the published version has versions that were never published. Create a draft with them first.",
         );
       }
+      const replaced = await this.repo.ignoredFilesReplacedBy(upstream);
+      if (replaced.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(replaced));
       return this.fastForward(upstream);
     }
 
     if ((await this.repo.changedFiles()).length > 0) {
       throw new SyncError("unsaved-changes", "Save your changes as a version first, then sync.");
     }
+
+    const overwritten = await this.repo.ignoredFilesReplacedBy(upstream);
+    if (overwritten.length > 0) throw new SyncError("would-overwrite", wouldOverwriteMessage(overwritten));
 
     const safetyPoint = await this.safety.create("before-sync");
     const rebase = await this.git.run(["rebase", "--no-autostash", upstream], {

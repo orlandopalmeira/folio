@@ -299,4 +299,96 @@ describe("Combine (sync with clashes)", () => {
     }
     expect(await new Repository(git).status()).toMatchObject({ changedFiles: [], operationInProgress: false });
   });
+
+  describe("review regressions", () => {
+    it("never re-encodes a CSV that isn't UTF-8 (Excel's Windows-1252): whole-file choice, bytes intact", async () => {
+      const latin1 = (text: string) => Buffer.from(text, "latin1");
+      const base = "id,name,fee\nEUR,Euro \xe9,1.5\nUSD,D\xf3lar,1.2\n";
+      const rita = await sandbox.clone("rita-latin1");
+      await writeFile(join(rita, "excel.csv"), latin1(base));
+      await sandbox.git(rita, "add", "excel.csv");
+      await sandbox.git(rita, "commit", "-m", "Excel file");
+      await sandbox.git(rita, "push", "origin", "main");
+      await new Sync(git, safety).sync();
+
+      const mine = latin1(base.replace("1.5", "1.6"));
+      await writeFile(join(dir, "excel.csv"), mine);
+      await drafts.saveVersion("Ana changes EUR");
+      await writeFile(join(rita, "excel.csv"), latin1(base.replace("1.2", "1.9")));
+      await sandbox.git(rita, "commit", "-am", "Rita changes USD");
+      await sandbox.git(rita, "push", "origin", "main");
+
+      const plan = await syncConflict();
+      expect(plan.autoMerged).toEqual([]);
+      expect(plan.conflicts).toEqual([expect.objectContaining({ file: "excel.csv", kind: "file" })]);
+      await combine.finish(plan, { [plan.conflicts[0]!.id]: "mine" });
+      expect(await readFile(join(dir, "excel.csv"))).toEqual(mine);
+    });
+
+    it("treats a file named with a leading ':' as that file, not a git pattern", async () => {
+      const rita = await sandbox.clone("rita-colon");
+      await writeFile(join(rita, ":notes.txt"), "a\nb\nc\n");
+      await sandbox.git(rita, "add", "--", ":(literal):notes.txt");
+      await sandbox.git(rita, "commit", "-m", "Notes");
+      await sandbox.git(rita, "push", "origin", "main");
+      await new Sync(git, safety).sync();
+
+      await anaSaves(":notes.txt", "a\nANA\nc\n");
+      await writeFile(join(rita, ":notes.txt"), "a\nRITA\nc\n");
+      await sandbox.git(rita, "commit", "-am", "Rita edits notes");
+      await sandbox.git(rita, "push", "origin", "main");
+
+      const plan = await syncConflict();
+      expect(plan.conflicts).toEqual([
+        expect.objectContaining({ file: ":notes.txt", kind: "file", mine: "changed", theirs: "changed" }),
+      ]);
+      await combine.finish(plan, { [plan.conflicts[0]!.id]: "mine" });
+      expect(await read(":notes.txt")).toBe("a\nANA\nc\n");
+    });
+
+    it("recognises a squash-merged draft and catches up instead of making an empty version", async () => {
+      await anaSaves("fees.csv", FEES.replace("EUR,1.5", "EUR,1.6"), "EUR fee");
+      await anaSaves("fees.csv", FEES.replace("EUR,1.5", "EUR,1.7"), "EUR fee, take two");
+      // GitHub squash-merges the pull request: one commit with the draft's final content.
+      await ritaPublishes({ "fees.csv": FEES.replace("EUR,1.5", "EUR,1.7") });
+
+      const plan = await syncConflict();
+      expect(plan).toMatchObject({ alreadyPublished: true, conflicts: [] });
+      await combine.finish(plan, {});
+
+      expect((await sandbox.git(dir, "rev-parse", "HEAD")).trim()).toBe(
+        (await sandbox.git(dir, "rev-parse", "origin/main")).trim(),
+      );
+      expect(await read("fees.csv")).toBe(FEES.replace("EUR,1.5", "EUR,1.7"));
+    });
+
+    it("refuses to replace a file the user's .gitignore hides, and changes nothing", async () => {
+      await writeFile(join(dir, ".git", "info", "exclude"), "local.csv\n");
+      await writeFile(join(dir, "local.csv"), "my private notes\n");
+      await anaSaves("limits.json", LIMITS.replace("10000", "11000"));
+      await ritaPublishes({ "local.csv": "published\n" });
+      const before = (await sandbox.git(dir, "rev-parse", "HEAD")).trim();
+
+      const error = await new Sync(git, safety).sync().catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "would-overwrite" });
+      expect((error as Error).message).toContain("local.csv");
+      expect(await read("local.csv")).toBe("my private notes\n");
+      expect((await sandbox.git(dir, "rev-parse", "HEAD")).trim()).toBe(before);
+    });
+
+    it("refuses at Finish too when an ignored file would be replaced", async () => {
+      await writeFile(join(dir, ".git", "info", "exclude"), "local.csv\n");
+      await anaSaves("fees.csv", FEES.replace("EUR,1.5", "EUR,1.6"));
+      await ritaPublishes({ "fees.csv": FEES.replace("USD,1.2", "USD,1.9") });
+      const plan = await syncConflict();
+      // Between the plan and Finish, Rita publishes nothing new, but Ana's machine
+      // gets an ignored file at a path the published version adds.
+      await ritaPublishes({ "local.csv": "published\n" });
+      await writeFile(join(dir, "local.csv"), "mine\n");
+      const fresh = await syncConflict().catch((e: unknown) => e);
+      expect(fresh).toMatchObject({ code: "would-overwrite" });
+      void plan;
+      expect(await read("local.csv")).toBe("mine\n");
+    });
+  });
 });

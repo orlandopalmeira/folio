@@ -124,4 +124,54 @@ describe("mergeCsv", () => {
     const theirs = "country,fee\nPT,1\nPT,4\n";
     expect(mergeCsv(base, mine, theirs).kind).toBe("unsupported");
   });
+
+  describe("review regressions", () => {
+    it("keeps LF line endings when a quoted cell contains a CRLF", () => {
+      const base = 'id,note,v\n1,"a\r\nb",10\n2,x,20\n';
+      expect(merged(base, base.replace("10", "11"), base.replace("20", "21"))).toBe(
+        'id,note,v\n1,"a\r\nb",11\n2,x,21\n',
+      );
+    });
+
+    it("keeps the quoting of cells nobody changed in a row both sides edited", () => {
+      const base = 'id,name,fee,limit\n1,"Euro",1.5,100\n';
+      expect(merged(base, base.replace("1.5", "1.6"), base.replace("100", "150"))).toBe(
+        'id,name,fee,limit\n1,"Euro",1.6,150\n',
+      );
+    });
+
+    it("keeps blank lines between rows and at the end", () => {
+      const base = "id,v\n1,a\n\n2,b\n\n";
+      expect(merged(base, base.replace("1,a", "1,A"), base.replace("2,b", "2,B"))).toBe("id,v\n1,A\n\n2,B\n\n");
+    });
+
+    it("gives up when two columns have the same name", () => {
+      const base = "id,amount,amount\n1,10,20\n";
+      expect(mergeCsv(base, base.replace("10", "11"), base.replace("10", "12")).kind).toBe("unsupported");
+    });
+
+    it("keeps a reordering made only by the draft", () => {
+      const mine = "currency,fee,limit\nGBP,1.3,300\nEUR,1.5,100\nUSD,1.2,200\n";
+      const theirs = BASE.replace("USD,1.2", "USD,1.9");
+      expect(merged(BASE, mine, theirs)).toBe("currency,fee,limit\nGBP,1.3,300\nEUR,1.5,100\nUSD,1.9,200\n");
+    });
+
+    it("gives up when both sides reordered the rows differently", () => {
+      const mine = "currency,fee,limit\nGBP,1.3,300\nEUR,1.5,100\nUSD,1.2,200\n";
+      const theirs = "currency,fee,limit\nUSD,1.2,200\nGBP,1.3,300\nEUR,1.5,100\n";
+      expect(mergeCsv(BASE, mine, theirs).kind).toBe("unsupported");
+    });
+
+    it("merges an 80,000-row file quickly", () => {
+      const rows = Array.from({ length: 80_000 }, (_, i) => `k${i},${i}`);
+      const base = `id,v\n${rows.join("\n")}\n`;
+      const mine = base.replace("k10,10", "k10,X") + "new1,1\n";
+      const theirs = base.replace("k79990,79990", "k79990,Y") + "new2,2\n";
+      const start = Date.now();
+      const result = mergeCsv(base, mine, theirs);
+      expect(result.kind).toBe("merged");
+      // Generous for slow CI machines; the old quadratic version took ~30 s.
+      expect(Date.now() - start).toBeLessThan(5000);
+    }, 20_000);
+  });
 });

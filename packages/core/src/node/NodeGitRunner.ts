@@ -26,14 +26,22 @@ export class NodeGitRunner implements GitRunner {
         stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
 
-      let stdout = "";
+      const chunks: Buffer[] = [];
       let stderr = "";
       // stdout and stderr are always piped (see stdio above), so they exist.
-      child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+      // stdout is collected as bytes and decoded once, so multi-byte
+      // characters split across chunks stay intact.
+      child.stdout!.on("data", (chunk: Buffer) => chunks.push(chunk));
       child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
       child.on("error", reject);
       child.on("close", (code) => {
-        const result: GitResult = { stdout, stderr, exitCode: code ?? -1 };
+        const bytes = Buffer.concat(chunks);
+        const result: GitResult = {
+          stdout: bytes.toString("utf8"),
+          stderr,
+          exitCode: code ?? -1,
+          ...(options.binary ? { stdoutBytes: new Uint8Array(bytes) } : {}),
+        };
         if (result.exitCode !== 0 && !options.allowFailure) {
           reject(new GitCommandError(args, result));
         } else {

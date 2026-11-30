@@ -15,14 +15,22 @@ export interface GitRunner {
 export interface GitRunOptions {
   /** When true, a non-zero exit code is returned instead of thrown. */
   allowFailure?: boolean;
-  /** Data written to the command's stdin. */
-  input?: string;
+  /** Data written to the command's stdin (bytes are written as they are). */
+  input?: string | Uint8Array;
+  /**
+   * Also return stdout as raw bytes (`GitResult.stdoutBytes`). Needed to read
+   * file contents that may not be UTF-8: decoding them as text would replace
+   * every byte it doesn't understand.
+   */
+  binary?: boolean;
   /** Extra environment variables for this command (e.g. GIT_INDEX_FILE). */
   env?: Readonly<Record<string, string>>;
 }
 
 export interface GitResult {
   stdout: string;
+  /** Raw stdout, only when the command was run with `binary: true`. */
+  stdoutBytes?: Uint8Array;
   stderr: string;
   exitCode: number;
 }

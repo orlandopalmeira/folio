@@ -66,6 +66,22 @@ export class Repository {
     );
   }
 
+  /**
+   * Files that moving to `target` would create, but that already exist on disk
+   * as files the user's .gitignore hides. Git replaces those silently (it
+   * treats ignored files as expendable) and safety points don't include them,
+   * so Folio checks first.
+   */
+  async ignoredFilesReplacedBy(target: string): Promise<string[]> {
+    const added = await this.git.run(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", target]);
+    const paths = added.stdout.split("\0").filter((p) => p.length > 0);
+    if (paths.length === 0) return [];
+    const ignored = await this.git.run(
+      ["--literal-pathspecs", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ...paths],
+    );
+    return ignored.stdout.split("\0").filter((p) => p.length > 0);
+  }
+
   /** The remote's default branch (e.g. "main"), as known locally. */
   async defaultBranch(remote = "origin"): Promise<string | null> {
     const result = await this.git.run(

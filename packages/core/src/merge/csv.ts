@@ -11,16 +11,24 @@ export interface CsvRecord {
   /** Exact text of the record, without its line ending. */
   raw: string;
   fields: string[];
+  /** Whether each field was written in quotes, so a rebuilt row keeps them. */
+  quoted: boolean[];
+  /** Blank lines right before this record (with their line endings), kept as they were. */
+  prefix: string;
 }
 
 export interface CsvTable {
   delimiter: string;
-  /** "\r\n" or "\n", as used by the file. */
+  /** "\r\n" or "\n", as used by the file ("\n" when it has a single line). */
   eol: string;
+  /** Whether the file has any line ending to learn `eol` from. */
+  eolKnown: boolean;
   /** Whether the file ends with a line ending. */
   trailingEol: boolean;
   header: CsvRecord;
   rows: CsvRecord[];
+  /** Blank lines after the last record, each with its line ending. */
+  trailer: string;
 }
 
 export type CsvConflict =
@@ -62,22 +70,32 @@ export function detectDelimiter(firstLine: string): string {
 
 /** Parses CSV text (RFC 4180 quoting, fields may span lines). */
 export function parseCsv(text: string, delimiter?: string): CsvTable {
-  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  // The file's line ending is the one ending its first record; a CRLF inside
+  // a quoted cell of an LF file doesn't count.
+  let eol: string | null = null;
   const firstLine = text.slice(0, text.indexOf("\n") === -1 ? text.length : text.indexOf("\n"));
   const delim = delimiter ?? detectDelimiter(firstLine);
 
-  const records: CsvRecord[] = [];
+  const records: { raw: string; fields: string[]; quoted: boolean[] }[] = [];
   let fields: string[] = [];
+  let quoted: boolean[] = [];
+  let fieldQuoted = false;
   let field = "";
   let start = 0;
   let inQuotes = false;
   let i = 0;
 
-  const endRecord = (end: number) => {
+  const endField = () => {
     fields.push(field);
-    records.push({ raw: text.slice(start, end), fields });
-    fields = [];
+    quoted.push(fieldQuoted);
     field = "";
+    fieldQuoted = false;
+  };
+  const endRecord = (end: number) => {
+    endField();
+    records.push({ raw: text.slice(start, end), fields, quoted });
+    fields = [];
+    quoted = [];
   };
 
   while (i < text.length) {
@@ -96,12 +114,13 @@ export function parseCsv(text: string, delimiter?: string): CsvTable {
       i++;
     } else if (ch === '"' && field.length === 0) {
       inQuotes = true;
+      fieldQuoted = true;
       i++;
     } else if (ch === delim) {
-      fields.push(field);
-      field = "";
+      endField();
       i++;
     } else if (ch === "\n" || (ch === "\r" && text[i + 1] === "\n")) {
+      eol ??= ch === "\r" ? "\r\n" : "\n";
       endRecord(i);
       i += ch === "\r" ? 2 : 1;
       start = i;
@@ -113,21 +132,35 @@ export function parseCsv(text: string, delimiter?: string): CsvTable {
   if (start < text.length) endRecord(text.length);
   const trailingEol = text.endsWith("\n");
 
-  // Blank lines carry no data; they are dropped rather than treated as rows.
-  const [header = { raw: "", fields: [] }, ...rest] = records;
-  const rows = rest.filter((row) => row.raw.trim() !== "");
+  const lineEnd = eol ?? "\n";
+
+  // Blank lines carry no data: they aren't rows, but they stay in the file,
+  // attached to the record that follows them.
+  const [first = { raw: "", fields: [], quoted: [] }, ...rest] = records;
+  const header: CsvRecord = { ...first, prefix: "" };
+  const rows: CsvRecord[] = [];
+  let pending = "";
+  for (const record of rest) {
+    if (record.raw.trim() === "") pending += record.raw + lineEnd;
+    else {
+      rows.push({ ...record, prefix: pending });
+      pending = "";
+    }
+  }
+  // Blank lines at the very end (each with its line ending, as written).
+  const trailer = pending;
   if (header.fields[0]?.startsWith(BOM)) header.fields[0] = header.fields[0].slice(1);
-  return { delimiter: delim, eol, trailingEol, header, rows };
+  return { delimiter: delim, eol: lineEnd, eolKnown: eol !== null, header, rows, trailer, trailingEol };
 }
 
-function formatField(value: string, delimiter: string): string {
-  return /["\r\n]/.test(value) || value.includes(delimiter) || value !== value.trim()
+function formatField(value: string, delimiter: string, wasQuoted: boolean): string {
+  return wasQuoted || /["\r\n]/.test(value) || value.includes(delimiter) || value !== value.trim()
     ? `"${value.replace(/"/g, '""')}"`
     : value;
 }
 
-function formatRecord(fields: readonly string[], delimiter: string): string {
-  return fields.map((f) => formatField(f, delimiter)).join(delimiter);
+function formatRecord(fields: readonly string[], quoted: readonly boolean[], delimiter: string): string {
+  return fields.map((f, i) => formatField(f, delimiter, quoted[i] ?? false)).join(delimiter);
 }
 
 const sameFields = (a: readonly string[], b: readonly string[]) =>
@@ -173,6 +206,9 @@ export function mergeCsv(
     return { kind: "unsupported", reason: "The columns changed." };
   }
   const header = b.header.fields;
+  if (new Set(header).size !== header.length) {
+    return { kind: "unsupported", reason: "Two columns have the same name." };
+  }
   const key =
     options.keyColumn !== undefined ? header.indexOf(options.keyColumn) : detectKeyColumn(header, [b, m, t]);
   if (key === null || key < 0) {
@@ -204,6 +240,7 @@ export function mergeCsv(
     if (mr && tr) {
       // Both kept the row and changed it: merge cell by cell.
       const fields: string[] = [];
+      const quoted: boolean[] = [];
       let fromMine = true;
       let fromTheirs = true;
       for (let c = 0; c < header.length; c++) {
@@ -221,12 +258,14 @@ export function mergeCsv(
           value = side === "mine" ? mv : tv;
         }
         fields.push(value);
+        // Keep the quoting of whichever side the value came from.
+        quoted.push((value === tv ? tr.quoted[c] : mr.quoted[c]) ?? false);
         fromMine &&= value === mv;
         fromTheirs &&= value === tv;
       }
       if (fromTheirs && tr.fields.length === fields.length) return tr;
       if (fromMine && mr.fields.length === fields.length) return mr;
-      return { raw: formatRecord(fields, delimiter), fields };
+      return { raw: formatRecord(fields, quoted, delimiter), fields, quoted, prefix: tr.prefix };
     }
 
     // One side deleted the row, the other changed it.
@@ -244,24 +283,68 @@ export function mergeCsv(
     return (side === "mine" ? mr : tr) ?? null;
   };
 
-  // Published order first; rows the published version doesn't have (added by
-  // the draft, or deleted by the published version) go after the row that
-  // precedes them in the draft.
-  const order = t.rows.map((row) => row.fields[key]!);
-  let previous: string | null = null;
-  for (const row of m.rows) {
-    const k = row.fields[key]!;
-    if (!order.includes(k)) {
-      const at = previous === null ? 0 : order.indexOf(previous) + 1;
-      order.splice(at, 0, k);
-    }
-    previous = k;
+  // Row order: if only one side reordered the rows it shares with the others,
+  // that order wins; otherwise the published order does. Rows the leading
+  // side doesn't have go right after the row that precedes them on their side.
+  const keysOf = (table: CsvTable) => table.rows.map((row) => row.fields[key]!);
+  const shared = (table: CsvTable) => keysOf(table).filter((k) => bRows.has(k) && mRows.has(k) && tRows.has(k));
+  const sameOrder = (x: string[], y: string[]) => x.length === y.length && x.every((k, i) => k === y[i]);
+  const [bShared, mShared, tShared] = [shared(b), shared(m), shared(t)];
+  const mineReordered = !sameOrder(mShared, bShared);
+  const theirsReordered = !sameOrder(tShared, bShared);
+  if (mineReordered && theirsReordered && !sameOrder(mShared, tShared)) {
+    return { kind: "unsupported", reason: "Both sides changed the order of the rows." };
   }
+  const [lead, follow] = mineReordered && !theirsReordered ? [m, t] : [t, m];
+  const order = mergeOrder(keysOf(lead), keysOf(follow));
 
   const records = order.map(decide).filter((r): r is CsvRecord => r !== null);
   if (unresolved) return { kind: "conflicts", conflicts, keyColumn };
 
-  const lines = [t.header.raw, ...records.map((r) => r.raw)];
-  const text = lines.join(t.eol) + (t.trailingEol ? t.eol : "");
+  // A published file with a single line has no line ending to copy: use the other sides'.
+  const eol = t.eolKnown ? t.eol : m.eolKnown ? m.eol : b.eol;
+  const lines = [t.header.raw, ...records.map((r) => r.prefix + r.raw)];
+  let text = lines.join(eol);
+  if (t.trailer) {
+    // The last blank line's ending is the file's final newline, if it has one.
+    const trailer = t.trailingEol ? t.trailer : t.trailer.slice(0, -t.eol.length);
+    text += eol + trailer;
+  } else if (t.trailingEol) {
+    text += eol;
+  }
   return { kind: "merged", text, conflicts, keyColumn };
+}
+
+/**
+ * `lead`'s keys in order, with keys only `follow` has inserted right after the
+ * key that precedes them in `follow` (or first). Linear in the number of rows.
+ */
+function mergeOrder(lead: readonly string[], follow: readonly string[]): string[] {
+  const inLead = new Set(lead);
+  const after = new Map<string | null, string[]>();
+  let previous: string | null = null;
+  for (const k of follow) {
+    if (!inLead.has(k)) {
+      const list = after.get(previous) ?? [];
+      list.push(k);
+      after.set(previous, list);
+    }
+    previous = k;
+  }
+  const out: string[] = [];
+  const emit = (anchor: string | null) => {
+    // Iterative to stay safe on very long chains of new rows.
+    const stack = [...(after.get(anchor) ?? [])].reverse();
+    while (stack.length > 0) {
+      const k = stack.pop()!;
+      out.push(k);
+      stack.push(...[...(after.get(k) ?? [])].reverse());
+    }
+  };
+  emit(null);
+  for (const k of lead) {
+    out.push(k);
+    emit(k);
+  }
+  return out;
 }

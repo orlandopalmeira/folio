@@ -32,9 +32,14 @@ export interface CombinePlan {
   /** Files git couldn't merge but Folio did, without asking. */
   autoMerged: string[];
   conflicts: Conflict[];
+  /**
+   * Everything in the draft is already in the published version (typically
+   * after its pull request was squash-merged). Finishing just catches up.
+   */
+  alreadyPublished: boolean;
 }
 
-export type CombineErrorCode = "changed-meanwhile" | "unanswered" | "unsaved-changes";
+export type CombineErrorCode = "changed-meanwhile" | "unanswered" | "unsaved-changes" | "would-overwrite";
 
 export class CombineError extends Error {
   constructor(
@@ -76,8 +81,10 @@ export class Combine {
   async plan(upstreamRef: string, published: string): Promise<CombinePlan> {
     const head = await this.revParse("HEAD");
     const upstream = await this.revParse(upstreamRef);
-    const { conflicted } = await this.mergeTree(upstream, head);
+    const { tree: mergedTree, conflicted } = await this.mergeTree(upstream, head);
     const base = await this.mergeBase(head, upstream);
+    const alreadyPublished =
+      conflicted.length === 0 && mergedTree === (await this.revParse(upstream, "tree"));
 
     const autoMerged: string[] = [];
     const conflicts: Conflict[] = [];
@@ -88,11 +95,11 @@ export class Combine {
     }
 
     const theirName = (
-      await this.git.run(["log", "-1", "--format=%an", `${base}..${upstream}`, "--", ...conflicted])
+      await this.git.run(["--literal-pathspecs", "log", "-1", "--format=%an", `${base}..${upstream}`, "--", ...conflicted])
     ).stdout.trim();
     const versions = Number((await this.git.run(["rev-list", "--count", `${base}..${head}`])).stdout.trim());
 
-    return { head, upstream, published, theirName, versions, autoMerged, conflicts };
+    return { head, upstream, published, theirName, versions, autoMerged, conflicts, alreadyPublished };
   }
 
   /**
@@ -146,16 +153,27 @@ export class Combine {
       await this.git.run(["read-tree", "--empty"], { env, allowFailure: true });
     }
 
-    // The combined version keeps the user's own words: their messages, oldest first.
-    const messages = (await this.git.run(["log", "--reverse", "--format=%B%x00", `${base}..${head}`])).stdout
-      .split("\0")
-      .map((m) => m.trim())
-      .filter((m) => m.length > 0);
-    const commit = (
-      await this.git.run(["commit-tree", tree, "-p", upstream, "-F", "-"], {
-        input: `${messages.join("\n\n")}\n`,
-      })
-    ).stdout.trim();
+    // When nothing of the draft is left on top of the published version (its
+    // pull request was squash-merged, or every answer was "theirs"), the draft
+    // simply catches up instead of getting an empty version.
+    let commit = upstream;
+    if (tree !== (await this.revParse(upstream, "tree"))) {
+      // The combined version keeps the user's own words: their messages, oldest first.
+      const messages = (await this.git.run(["log", "--reverse", "--format=%B%x00", `${base}..${head}`])).stdout
+        .split("\0")
+        .map((m) => m.trim())
+        .filter((m) => m.length > 0);
+      commit = (
+        await this.git.run(["commit-tree", tree, "-p", upstream, "-F", "-"], {
+          input: `${messages.join("\n\n")}\n`,
+        })
+      ).stdout.trim();
+    }
+
+    const overwritten = await this.repo.ignoredFilesReplacedBy(commit);
+    if (overwritten.length > 0) {
+      throw new CombineError("would-overwrite", wouldOverwriteMessage(overwritten));
+    }
 
     await this.safety.create("before-sync");
     // --keep refuses rather than overwrite anything unexpected.
@@ -180,18 +198,18 @@ export class Combine {
       this.entry(upstream, file),
     ]);
 
-    if (file.toLowerCase().endsWith(".csv") && b && m && t) {
-      const [bt, mt, tt] = await Promise.all([this.readBlob(b.oid), this.readBlob(m.oid), this.readBlob(t.oid)]);
-      const result = mergeCsv(bt, mt, tt, { resolutions: answers });
-      if (result.kind === "merged") return { kind: "content", text: result.text, mode: t.mode };
-      if (result.kind === "conflicts") return { kind: "conflicts", conflicts: result.conflicts };
-    }
-
-    if (file.toLowerCase().endsWith(".json") && b && m && t) {
-      const [bt, mt, tt] = await Promise.all([this.readBlob(b.oid), this.readBlob(m.oid), this.readBlob(t.oid)]);
-      const result = mergeJson(bt, mt, tt, { resolutions: answers });
-      if (result.kind === "merged") return { kind: "content", text: result.text, mode: t.mode };
-      if (result.kind === "conflicts") return { kind: "conflicts", conflicts: result.conflicts };
+    const lower = file.toLowerCase();
+    const merge = lower.endsWith(".csv") ? mergeCsv : lower.endsWith(".json") ? mergeJson : null;
+    if (merge && b && m && t) {
+      const [bt, mt, tt] = await Promise.all([this.readText(b.oid), this.readText(m.oid), this.readText(t.oid)]);
+      // Only text Folio can read exactly is merged by structure; anything else
+      // (an Excel "CSV" in Windows-1252, UTF-16…) gets the whole-file choice,
+      // so its bytes are never re-encoded.
+      if (bt !== null && mt !== null && tt !== null) {
+        const result = merge(bt, mt, tt, { resolutions: answers });
+        if (result.kind === "merged") return { kind: "content", text: result.text, mode: t.mode };
+        if (result.kind === "conflicts") return { kind: "conflicts", conflicts: result.conflicts };
+      }
     }
 
     // Whole-file choice: binaries, other formats, and CSV/JSON files that can't be merged by structure.
@@ -217,24 +235,43 @@ export class Combine {
   }
 
   private async entry(rev: string, file: string): Promise<Entry | null> {
-    const result = await this.git.run(["ls-tree", "-z", rev, "--", file]);
+    // Literal: a file named ":notes" or "*.csv" is that file, not a pattern.
+    const result = await this.git.run(["--literal-pathspecs", "ls-tree", "-z", rev, "--", file]);
     const match = /^(\d+) \w+ ([0-9a-f]+)\t/.exec(result.stdout);
     return match ? { mode: match[1]!, oid: match[2]! } : null;
   }
 
-  private async readBlob(oid: string): Promise<string> {
-    return (await this.git.run(["cat-file", "blob", oid])).stdout;
+  /** A blob as text, or null when it isn't valid UTF-8 text (or has NUL bytes). */
+  private async readText(oid: string): Promise<string | null> {
+    const bytes = (await this.git.run(["cat-file", "blob", oid], { binary: true })).stdoutBytes;
+    return bytes ? decodeUtf8(bytes) : null;
   }
 
   private async writeBlob(text: string): Promise<string> {
-    return (await this.git.run(["hash-object", "-w", "--stdin"], { input: text })).stdout.trim();
+    const input = new TextEncoder().encode(text);
+    return (await this.git.run(["hash-object", "-w", "--stdin"], { input })).stdout.trim();
   }
 
-  private async revParse(rev: string): Promise<string> {
-    return (await this.git.run(["rev-parse", "--verify", `${rev}^{commit}`])).stdout.trim();
+  private async revParse(rev: string, type: "commit" | "tree" = "commit"): Promise<string> {
+    return (await this.git.run(["rev-parse", "--verify", `${rev}^{${type}}`])).stdout.trim();
   }
 
   private async mergeBase(a: string, b: string): Promise<string> {
     return (await this.git.run(["merge-base", a, b])).stdout.trim();
   }
+}
+
+/** Strict UTF-8 decoding that keeps a byte order mark; null when the bytes aren't UTF-8 text. */
+export function decodeUtf8(bytes: Uint8Array): string | null {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    return text.includes("\0") ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+export function wouldOverwriteMessage(files: readonly string[]): string {
+  const list = files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
+  return `These files on your computer would be replaced by published ones: ${list}. Move them somewhere else, then try again.`;
 }
