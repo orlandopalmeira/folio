@@ -85,12 +85,12 @@
   },
   "scripts": {
     "build": "pnpm build:extension && pnpm build:webview",
-    "build:extension": "esbuild src/extension/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --sourcemap --outfile=dist/extension.cjs",
+    "build:extension": "esbuild src/extension/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --main-fields=module,main --sourcemap --outfile=dist/extension.cjs",
     "build:webview": "vite build",
     "watch:extension": "pnpm build:extension --watch",
     "watch:webview": "vite build --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
-    "test": "echo \"(no extension tests yet)\"",
+    "test": "node scripts/smoke.cjs",
     "package": "vsce package --no-dependencies",
     "publish": "vsce publish --no-dependencies"
   },
