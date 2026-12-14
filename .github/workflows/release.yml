@@ -22,12 +22,17 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Tag pushes publish once. Pull requests exercise packaging on all three runners.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       DRY_RUN: ${{ github.event_name != 'push' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - run: corepack enable
@@ -35,6 +40,7 @@ jobs:
 
       - name: Read the extension version
         id: version
+        shell: bash
         run: echo "version=$(node -p "require('./packages/vscode/package.json').version")" >> "$GITHUB_OUTPUT"
 
       - name: Check the tag is on main
@@ -55,6 +61,7 @@ jobs:
           fi
 
       - name: Release notes from the CHANGELOG
+        shell: bash
         run: |
           if node scripts/release-notes.mjs "${{ steps.version.outputs.version }}" > release-notes.md; then
             cat release-notes.md
@@ -75,9 +82,9 @@ jobs:
       - name: Package the extension
         run: pnpm --filter folio-git package
       - name: Keep the package as a build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: folio-git-${{ steps.version.outputs.version }}.vsix
+          name: folio-git-${{ steps.version.outputs.version }}${{ matrix.os != 'ubuntu-latest' && format('-{0}', runner.os) || '' }}.vsix
           path: packages/vscode/folio-git-${{ steps.version.outputs.version }}.vsix
           if-no-files-found: error
 
